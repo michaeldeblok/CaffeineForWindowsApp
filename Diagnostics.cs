@@ -1,0 +1,177 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+
+namespace CaffeineForWindowsApp
+{
+    /// <summary>
+    /// --selftest and --status. Both exist so a failed deployment on a Cloud PC can be
+    /// diagnosed from a log file instead of guesswork.
+    /// </summary>
+    internal static class Diagnostics
+    {
+        public static int RunSelfTest(AppConfig cfg, string mode, string reportPath)
+        {
+            NativeMethods.TryAttachConsole();
+
+            var sb = new StringBuilder();
+            int failures = 0;
+
+            sb.AppendLine("Caffeine for Windows App " + Version + " - self test");
+            sb.AppendLine("Run at: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            sb.AppendLine("Assembly: " + Assembly.GetExecutingAssembly().Location);
+            sb.AppendLine("OS: " + Environment.OSVersion.VersionString + " (" + (Environment.Is64BitProcess ? "64-bit" : "32-bit") + " process)");
+            sb.AppendLine("User: " + Environment.UserDomainName + "\\" + Environment.UserName);
+            sb.AppendLine("Session name: " + Modes.SessionName);
+            sb.AppendLine("Remote session: " + (Modes.IsRemoteSession() ? "yes" : "no"));
+            sb.AppendLine("Mode: " + mode + " (" + Modes.Describe(mode) + ")");
+            sb.AppendLine();
+            sb.AppendLine("Config: " + cfg.Path);
+            sb.AppendLine("  " + cfg.Describe());
+            sb.AppendLine();
+            sb.AppendLine("Checks:");
+
+            try
+            {
+                AppPaths.EnsureDataDir();
+                File.AppendAllText(Path.Combine(AppPaths.LogDir, ".probe"), "1");
+                sb.AppendLine("  [ok]   data directory writable: " + AppPaths.DataDir);
+            }
+            catch (Exception ex)
+            {
+                failures++;
+                sb.AppendLine("  [FAIL] data directory not writable: " + ex.Message);
+            }
+
+            if (cfg.KeepDisplayAwake)
+            {
+                if (SessionKeeper.KeepDisplayAwake())
+                {
+                    sb.AppendLine("  [ok]   SetThreadExecutionState accepted ES_DISPLAY_REQUIRED");
+                }
+                else
+                {
+                    failures++;
+                    sb.AppendLine("  [FAIL] SetThreadExecutionState returned 0, error " + System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+                }
+            }
+
+            int idle = SessionKeeper.GetIdleSeconds();
+            sb.AppendLine(idle >= 0
+                ? "  [ok]   GetLastInputInfo: " + idle + "s since last input"
+                : "  [warn] GetLastInputInfo unavailable, idle-based skipping disabled");
+
+            int error;
+            if (SessionKeeper.SendKey((ushort)cfg.KeyValue, out error))
+            {
+                sb.AppendLine("  [ok]   SendInput: F15 down/up accepted");
+            }
+            else
+            {
+                failures++;
+                sb.AppendLine("  [FAIL] SendInput error " + error);
+            }
+
+            bool mutexFree;
+            using (var mutex = new Mutex(true, Program.MutexName, out mutexFree))
+            {
+                sb.AppendLine(mutexFree
+                    ? "  [ok]   single-instance mutex is free"
+                    : "  [info] another instance is already running");
+            }
+
+            if (mode == Modes.Client)
+            {
+                var windows = ClientKeeper.FindSessionWindows();
+                if (windows.Count == 0)
+                {
+                    sb.AppendLine("  [warn] no Windows App or Remote Desktop window found");
+                    sb.AppendLine("         Connect first, or run this build inside the Cloud PC in session mode.");
+                }
+                else
+                {
+                    foreach (RemoteWindow window in windows)
+                    {
+                        sb.AppendLine("  [ok]   window: " + ClientKeeper.Describe(window));
+                    }
+                }
+            }
+            else
+            {
+                sb.AppendLine("  [info] session mode: no client window lookup needed");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine(failures == 0 ? "Result: READY" : "Result: " + failures + " check(s) failed");
+
+            string path = string.IsNullOrEmpty(reportPath)
+                ? Path.Combine(AppPaths.DataDir, "selftest.txt")
+                : Path.GetFullPath(reportPath);
+
+            try
+            {
+                string directory = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
+
+                File.WriteAllText(path, sb.ToString());
+                sb.AppendLine("Report: " + path);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("Report not written: " + ex.Message);
+            }
+
+            Console.WriteLine(sb.ToString());
+            return failures == 0 ? 0 : 1;
+        }
+
+        public static int RunStatus(AppConfig cfg, string mode)
+        {
+            NativeMethods.TryAttachConsole();
+
+            int idle = SessionKeeper.GetIdleSeconds();
+            var sb = new StringBuilder();
+            sb.AppendLine("Caffeine for Windows App " + Version);
+            sb.AppendLine("Mode: " + mode + " (" + Modes.Describe(mode) + ")");
+            sb.AppendLine("Session: " + Modes.SessionName + " | remote=" + (Modes.IsRemoteSession() ? "yes" : "no"));
+            sb.AppendLine("Idle: " + (idle < 0 ? "unknown" : idle + "s"));
+            sb.AppendLine("Config: " + cfg.Path);
+            sb.AppendLine("  " + cfg.Describe());
+            sb.AppendLine("Log: " + AppPaths.LogFile);
+
+            if (mode == Modes.Client)
+            {
+                var windows = ClientKeeper.FindSessionWindows();
+                sb.AppendLine("Client windows: " + windows.Count);
+                foreach (RemoteWindow window in windows)
+                {
+                    sb.AppendLine("  " + ClientKeeper.Describe(window));
+                }
+            }
+
+            Console.WriteLine(sb.ToString());
+            return 0;
+        }
+
+        private static string Version
+        {
+            get
+            {
+                try
+                {
+                    return Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+                }
+                catch (Exception)
+                {
+                    return "1.0.0";
+                }
+            }
+        }
+    }
+}
