@@ -1,6 +1,12 @@
 # Caffeine for Windows App
 
+<img src="Resources/caffeine-256.png" width="96" alt="Caffeine for Windows App icon">
+
 Keeps an Azure Virtual Desktop or Windows 365 session from hitting the idle timeout, from outside the session. It runs on the Windows desktop that hosts the Windows App client and sends the keepalive into the client window. Nothing gets installed inside the Cloud PC.
+
+## Download
+
+Take the current build from [Releases](https://github.com/michaeldeblok/CaffeineForWindowsApp/releases/latest). The zip holds the exe, the default ini, the installer and this README.
 
 ## Why it runs outside
 
@@ -101,3 +107,7 @@ The project targets .NET Framework 4.8 so the exe runs without a runtime install
 - It does not keep a disconnected session alive. Close the Windows App and `MaxDisconnectionTime` starts counting.
 - It does not touch Citrix. Keep CaffeineV2 for ICA sessions.
 - It does not change host policy. `MaxIdleTime=0` is the cleaner fix when you own the host.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
