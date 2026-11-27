@@ -22,6 +22,7 @@ namespace CaffeineForWindowsApp
         public int SkipWhenActiveSeconds;
         public bool KeepDisplayAwake = true;
         public bool ClientFallbackToSendInput = true;
+        public int ClientFallbackIdleSeconds = 60;
         public bool DebugLog;
 
         public string Path { get; private set; }
@@ -96,6 +97,9 @@ namespace CaffeineForWindowsApp
                     case "clientfallbacktosendinput":
                         cfg.ClientFallbackToSendInput = ParseBool(value, cfg.ClientFallbackToSendInput);
                         break;
+                    case "clientfallbackidleseconds":
+                        cfg.ClientFallbackIdleSeconds = ParseInt(value, cfg.ClientFallbackIdleSeconds);
+                        break;
                     case "debuglog":
                         cfg.DebugLog = ParseBool(value, cfg.DebugLog);
                         break;
@@ -121,6 +125,11 @@ namespace CaffeineForWindowsApp
             if (SkipWhenActiveSeconds < 0)
             {
                 SkipWhenActiveSeconds = 0;
+            }
+
+            if (ClientFallbackIdleSeconds < 0)
+            {
+                ClientFallbackIdleSeconds = 0;
             }
 
             string mode = (Mode ?? string.Empty).Trim().ToLowerInvariant();
@@ -160,6 +169,11 @@ namespace CaffeineForWindowsApp
             sb.AppendLine("# key to the Windows App window is not enough. 1 or 0.");
             sb.AppendLine("ClientFallbackToSendInput=" + (ClientFallbackToSendInput ? "1" : "0"));
             sb.AppendLine();
+            sb.AppendLine("# Seconds the local desktop must be idle before the SendInput fallback may take");
+            sb.AppendLine("# focus. 0 takes focus on every tick. The fallback never runs while the session");
+            sb.AppendLine("# window is minimized or already in front.");
+            sb.AppendLine("ClientFallbackIdleSeconds=" + ClientFallbackIdleSeconds.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine();
             sb.AppendLine("# Verbose per-tick logging. 1 or 0.");
             sb.AppendLine("DebugLog=" + (DebugLog ? "1" : "0"));
 
@@ -177,9 +191,9 @@ namespace CaffeineForWindowsApp
         {
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "KeyValue={0} Interval={1}s Mode={2} SkipWhenActive={3}s KeepDisplayAwake={4} ClientFallback={5}",
+                "KeyValue={0} Interval={1}s Mode={2} SkipWhenActive={3}s KeepDisplayAwake={4} ClientFallback={5} ClientFallbackIdle={6}s",
                 KeyValue, TimerIntervalSeconds, Mode, SkipWhenActiveSeconds,
-                KeepDisplayAwake ? 1 : 0, ClientFallbackToSendInput ? 1 : 0);
+                KeepDisplayAwake ? 1 : 0, ClientFallbackToSendInput ? 1 : 0, ClientFallbackIdleSeconds);
         }
 
         private static int ParseInt(string value, int fallback)

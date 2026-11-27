@@ -89,14 +89,25 @@ namespace CaffeineForWindowsApp
                 if (windows.Count == 0)
                 {
                     sb.AppendLine("  [warn] no Windows App or Remote Desktop window found");
-                    sb.AppendLine("         Connect first, or run this build inside the Cloud PC in session mode.");
+                    sb.AppendLine("         Connect to the Cloud PC, keep the client window open, then run this again.");
                 }
                 else
                 {
+                    int posted = 0;
                     foreach (RemoteWindow window in windows)
                     {
-                        sb.AppendLine("  [ok]   window: " + ClientKeeper.Describe(window));
+                        bool ok = ClientKeeper.PostKey(window.Handle, (ushort)cfg.KeyValue);
+                        if (ok)
+                        {
+                            posted++;
+                        }
+
+                        sb.AppendLine("  [" + (ok ? "ok" : "warn") + "] window: " + ClientKeeper.Describe(window));
                     }
+
+                    sb.AppendLine(posted > 0
+                        ? "  [ok]   PostMessage accepted by " + posted + " of " + windows.Count + " window(s)"
+                        : "  [warn] PostMessage refused by every window, SendInput fallback is the only path");
                 }
             }
             else

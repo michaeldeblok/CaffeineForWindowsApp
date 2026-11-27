@@ -1,42 +1,45 @@
 # Caffeine for Windows App
 
-Sends a keepalive keystroke so Azure Virtual Desktop and Windows 365 sessions do not look idle to the host's session timer. Same job as [Caffeine for Citrix Workspace](https://github.com/andyjmorgan/CaffeineForCitrixWorkspace), built for the Windows App client.
+Keeps an Azure Virtual Desktop or Windows 365 session from hitting the idle timeout, from outside the session. It runs on the Windows desktop that hosts the Windows App client and sends the keepalive into the client window. Nothing gets installed inside the Cloud PC.
 
-## How it differs from CaffeineV2
+## Why it runs outside
 
-CaffeineV2 talks to Citrix's CCM COM API, enumerates ICA sessions, and injects F15 through `Session.Keyboard.SendKeyDown`. Citrix owns that API. Microsoft's Remote Desktop stack exposes nothing equivalent, so this build pulls the same lever with Win32 primitives.
+The session host decides when a session is idle, and it measures from the last input that session received. A process inside the session resets that clock with `SendInput`. The client has to do the work when you cannot install anything inside: the Windows App turns keyboard input into RDP keyboard events, and the host counts those as user input. Same lever as [Caffeine for Citrix Workspace](https://github.com/andyjmorgan/CaffeineForCitrixWorkspace), which pushes F15 through Citrix's CCM COM API.
 
-**Session mode** calls `SendInput` to inject F15 into the input queue of the session it runs in. The session host stamps `GetLastInputInfo` with the current tick, which is the value `MaxIdleTime` and the AVD and Cloud PC idle policies read. `SetThreadExecutionState` keeps the session display awake.
+## How it works
 
-**Client mode** finds the Windows App or Remote Desktop window on the local desktop and posts `WM_KEYDOWN` and `WM_KEYUP` for F15. The RDP client forwards the key to the host, so the host timer resets without a focus change.
+Two delivery paths run on each tick, in this order.
 
-Session mode is the one to deploy. It runs inside the Cloud PC and survives client upgrades. The web client and macOS work the same way, because the keepalive originates on the host.
+1. `PostMessage(WM_KEYDOWN)` and `WM_KEYUP` with F15 to every window of the Windows App process, child windows included. The RDP ActiveX (`rdclientax.dll`) lives inside that window tree, and the container class varies between builds, so discovery is process-based. Posted messages need no focus, which means this path works while the session window is minimized and while the local desktop is locked.
+2. `SendInput` with the session window in front, for clients whose window procedure ignores posted keys. It restores the previous foreground window within about 100ms and only runs when the local desktop has been idle long enough that the focus change goes unnoticed.
+
+The log records which path delivered and how many windows accepted the message.
 
 ## Requirements
 
-- Windows 10 or 11 with .NET Framework 4.8 (present on supported builds).
+- Windows 10 or 11 with .NET Framework 4.8.
+- The Windows App client open and connected. Minimized is fine. Closed is not: closing the client disconnects the session, and `MaxDisconnectionTime` applies from that moment.
 - No administrator rights for a per-user install.
-- No Citrix and no COM registration. Nothing touches the registry for a per-user install.
 
 ## Install
 
-Per-user, no admin:
+Per-user, no admin, on the desktop that runs Windows App:
 
 ```powershell
-Expand-Archive .\CaffeineForWindowsApp-1.0.0.zip -DestinationPath .
-cd CaffeineForWindowsApp-1.0.0
+Expand-Archive .\CaffeineForWindowsApp-1.1.0.zip -DestinationPath .
+cd CaffeineForWindowsApp-1.1.0
 .\install.ps1
 ```
 
 The script copies the app to `%LOCALAPPDATA%\Programs\CaffeineForWindowsApp`, adds a Startup shortcut, and launches it. An amber coffee cup appears in the notification area. Right-click for Pause, Send keepalive now, Open log folder, About, Exit.
 
-All users on a session host, from an elevated prompt or Intune:
+Every user on a shared jump box, from an elevated prompt or Intune:
 
 ```powershell
 .\install.ps1 -Machine
 ```
 
-That copies to Program Files and writes an HKLM Run entry, so every user who signs in gets a keepalive in their own session.
+That copies to Program Files and writes an HKLM Run entry, so each signed-in user gets a keepalive for their own client session.
 
 Remove it with `.\install.ps1 -Uninstall`. Add `-Machine` when you installed that way.
 
@@ -46,10 +49,10 @@ Remove it with `.\install.ps1 -Uninstall`. Add `-Machine` when you installed tha
 
 - `KeyValue` default `126` (F15). Any Windows virtual-key code works. F15 is the safe pick because no mainstream app binds it.
 - `TimerIntervalSeconds` default `120`. Minimum 15.
-- `Mode` default `auto`. Accepts `session`, `client`, or `auto`. Auto picks session when the process runs inside an RDP, AVD, or Cloud PC session.
-- `SkipWhenActiveSeconds` default `0`. Set 60 to skip a poke while the user produced input within the last minute.
-- `KeepDisplayAwake` default `1`. Calls `SetThreadExecutionState` with `ES_DISPLAY_REQUIRED` so the session does not sleep or blank.
-- `ClientFallbackToSendInput` default `1`. Client mode only: when posting to the window is not enough, focus it briefly and call `SendInput`.
+- `Mode` default `auto`. `client` forces the outside path. `session` is for the case where you can install inside a Cloud PC after all, and `auto` picks session only when the process runs in an RDP session.
+- `ClientFallbackToSendInput` default `1`. Enables the second delivery path.
+- `ClientFallbackIdleSeconds` default `60`. Local idle time required before the SendInput path may take focus. `0` takes focus on every tick.
+- `SkipWhenActiveSeconds` default `0`. Set 60 to skip a tick while you have been typing on the local desktop.
 - `DebugLog` default `0`.
 
 Restart the app after editing the file.
@@ -60,27 +63,28 @@ Restart the app after editing the file.
 CaffeineForWindowsApp.exe --selftest
 ```
 
-The report covers session detection and the result of a live `SendInput` test. Every keepalive logs `idle timer reset` or a warning, so the log at `%LOCALAPPDATA%\CaffeineForWindowsApp\logs\caffeine.log` tells you whether the host accepted the injection.
+Run it while connected. The report lists every client window it can see with class and handle, posts F15 to each, and states how many accepted the message. The window list is the useful part: if the Windows App changes its window tree in a future build, the report shows it.
 
-To prove the end-to-end behaviour, set `TimerIntervalSeconds=60`, leave the session untouched for longer than the host's idle limit, and watch it stay connected.
+`--status` prints the resolved mode, session name, local idle time and the same window list. `--once` sends a single keepalive and exits with code 0 or 1, which suits a scheduled task.
 
-`--status` prints mode, session name, idle time, config path and any client windows it can see. `--once` sends a single keepalive and exits, which suits a scheduled task.
+Set `TimerIntervalSeconds=60`, leave the session untouched for longer than the host's idle limit, and watch it stay connected. The log at `%LOCALAPPDATA%\CaffeineForWindowsApp\logs\caffeine.log` shows each tick and which path delivered.
 
 ## The dials you may not control
 
 Two host-side settings produce the same symptom, and both are worth checking before blaming the tool.
 
-- `MaxIdleTime` under `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services` (Intune: Session Time Limits) disconnects an active but idle session. This is the setting the keepalive defeats. If you own the host pool, setting it to `0` removes the need for any caffeine.
+- `MaxIdleTime` under `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services` (Intune: Session Time Limits) disconnects an active but idle session. This is the setting the keepalive defeats. Setting it to `0` removes the need for any caffeine when you own the host pool.
 - `KeepAliveEnable` and `KeepAliveInterval` keep the RDP transport alive across a quiet network. They do not reset the user-input idle timer, so they solve a different problem.
 
-Windows 365 can hibernate or shut down a Cloud PC on disconnect. The keepalive prevents the idle disconnect that triggers it.
+Windows 365 can hibernate or shut down a Cloud PC on disconnect. Preventing the idle disconnect also prevents that hibernation.
 
 ## Troubleshooting
 
-- No tray icon after install: read `%LOCALAPPDATA%\CaffeineForWindowsApp\logs\caffeine.log`. A missing .NET Framework 4.8 shows up as a Windows prompt at launch.
-- Log says `no Windows App or Remote Desktop session window`: client mode cannot see a session. Connect first, or install inside the Cloud PC and use session mode.
-- Log says `idle timer did not reset`: the injection landed and the host ignored it. Check for a security agent that filters synthetic input, and confirm the session is not locked.
-- Session still drops at the same minute mark: a different policy is in force. Check the host pool RDP properties against the Intune session time limits.
+- `no Windows App or Remote Desktop session window`: the client is closed or connected under a different user. Start the client, sign in, and run `--selftest` again.
+- `PostMessage refused by every window`: every `PostMessage` call failed, which points at a window handle that closed mid-tick. The next tick picks up the new window.
+- The session still drops with the client minimized: this build ignores posted keys, and SendInput cannot reach a minimized window. Leave the client window visible, or set `ClientFallbackIdleSeconds=0` and keep it in front.
+- The session drops while you work locally for long stretches: the SendInput path is waiting for `ClientFallbackIdleSeconds` of local idle. Lower it to 10 to shorten the wait.
+- The log shows a keepalive every interval and the session drops anyway: a different policy is in force. Compare the host pool RDP properties with the Intune session time limits.
 
 ## Build
 
@@ -88,10 +92,12 @@ Windows 365 can hibernate or shut down a Cloud PC on disconnect. The keepalive p
 dotnet build .\CaffeineForWindowsApp.csproj -c Release
 ```
 
-The project targets .NET Framework 4.8 so the exe runs without a runtime install. It builds on Linux too, using the .NET SDK and the `Microsoft.NETFramework.ReferenceAssemblies` package.
+The project targets .NET Framework 4.8 so the exe runs without a runtime install. It builds on Linux with the .NET SDK and the `Microsoft.NETFramework.ReferenceAssemblies` package.
+
+`tools/TestClient` builds a stand-in `msrdc.exe` that opens a window titled "Windows App" and records every key message it receives. `tools/wine-client-test.sh` runs both delivery paths against it under Wine, which is how client mode was verified without an AVD session.
 
 ## What it does not do
 
-- It does not keep a disconnected session alive. Nothing runs in a disconnected session, so `MaxDisconnectionTime` still applies.
-- It does not override a host policy that ignores synthetic input. A few security agents do this.
+- It does not keep a disconnected session alive. Close the Windows App and `MaxDisconnectionTime` starts counting.
 - It does not touch Citrix. Keep CaffeineV2 for ICA sessions.
+- It does not change host policy. `MaxIdleTime=0` is the cleaner fix when you own the host.

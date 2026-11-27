@@ -10,17 +10,25 @@ namespace CaffeineForWindowsApp
     internal sealed class RemoteWindow
     {
         public IntPtr Handle;
+        public IntPtr TopHandle;
         public string Process = string.Empty;
         public string ClassName = string.Empty;
         public string Title = string.Empty;
         public bool IsShellContainer;
+        public bool IsTopLevel;
         public bool IsMinimized;
     }
 
     /// <summary>
-    /// Client mode: find the Windows App / Remote Desktop session window on the local desktop
-    /// and post a key message into it. The RDP client turns that message into a keyboard
-    /// event on the session host, so the host's idle timer resets without a focus change.
+    /// Client mode: find the Windows App / Remote Desktop session windows on the local
+    /// desktop and post a key message into them. The RDP client turns that message into a
+    /// keyboard event on the session host, so the host's idle timer resets without a
+    /// focus change and without anything running inside the session.
+    ///
+    /// Discovery is process-based rather than class-based. The Windows App ships as an
+    /// MSIX package that hosts the RDP ActiveX (rdclientax.dll) inside its own window
+    /// tree, and the container class is not guaranteed across builds, so every visible
+    /// window of a known client process is a candidate, children included.
     /// </summary>
     internal static class ClientKeeper
     {
@@ -32,21 +40,24 @@ namespace CaffeineForWindowsApp
             "windows app",
             "rdclient",
             "remote desktop",
-            "msrdc_canary"
+            "msrdc_canary",
+            "avdclient"
         };
 
         public static List<RemoteWindow> FindSessionWindows()
         {
             var found = new List<RemoteWindow>();
+            var seen = new HashSet<long>();
+            var tops = new List<RemoteWindow>();
 
             try
             {
                 NativeMethods.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
                 {
                     RemoteWindow window;
-                    if (TryDescribe(hWnd, out window))
+                    if (TryDescribe(hWnd, IntPtr.Zero, out window) && seen.Add(window.Handle.ToInt64()))
                     {
-                        found.Add(window);
+                        tops.Add(window);
                     }
 
                     return true;
@@ -57,11 +68,39 @@ namespace CaffeineForWindowsApp
                 Logger.Warn("EnumWindows failed: " + ex.Message);
             }
 
+            found.AddRange(tops);
+
+            foreach (RemoteWindow top in tops)
+            {
+                try
+                {
+                    NativeMethods.EnumChildWindows(top.Handle, delegate(IntPtr hWnd, IntPtr lParam)
+                    {
+                        RemoteWindow child;
+                        if (TryDescribe(hWnd, top.Handle, out child) && seen.Add(child.Handle.ToInt64()))
+                        {
+                            found.Add(child);
+                        }
+
+                        return true;
+                    }, IntPtr.Zero);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn("EnumChildWindows failed for 0x" + top.Handle.ToInt64().ToString("X") + ": " + ex.Message);
+                }
+            }
+
             found.Sort(delegate(RemoteWindow a, RemoteWindow b)
             {
                 if (a.IsShellContainer != b.IsShellContainer)
                 {
                     return a.IsShellContainer ? -1 : 1;
+                }
+
+                if (a.IsTopLevel != b.IsTopLevel)
+                {
+                    return a.IsTopLevel ? -1 : 1;
                 }
 
                 return string.Compare(a.Title, b.Title, StringComparison.OrdinalIgnoreCase);
@@ -70,7 +109,7 @@ namespace CaffeineForWindowsApp
             return found;
         }
 
-        private static bool TryDescribe(IntPtr hWnd, out RemoteWindow window)
+        private static bool TryDescribe(IntPtr hWnd, IntPtr topHandle, out RemoteWindow window)
         {
             window = null;
 
@@ -79,18 +118,26 @@ namespace CaffeineForWindowsApp
                 return false;
             }
 
-            NativeMethods.RECT rect;
-            if (!NativeMethods.GetWindowRect(hWnd, out rect))
-            {
-                return false;
-            }
-
-            if (rect.Right - rect.Left < 200 || rect.Bottom - rect.Top < 150)
-            {
-                return false;
-            }
-
             string className = GetClassName(hWnd);
+            bool isShellContainer = string.Equals(className, "TscShellContainerClass", StringComparison.OrdinalIgnoreCase);
+            bool isTopLevel = topHandle == IntPtr.Zero;
+
+            NativeMethods.RECT rect;
+            if (NativeMethods.GetWindowRect(hWnd, out rect))
+            {
+                int width = rect.Right - rect.Left;
+                int height = rect.Bottom - rect.Top;
+                int minimum = isShellContainer ? 50 : 120;
+                if (width < minimum || height < minimum)
+                {
+                    return false;
+                }
+            }
+            else if (!isShellContainer)
+            {
+                return false;
+            }
+
             uint pid;
             NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
             if (pid == 0)
@@ -108,20 +155,22 @@ namespace CaffeineForWindowsApp
                 return false;
             }
 
-            bool isShellContainer = string.Equals(className, "TscShellContainerClass", StringComparison.OrdinalIgnoreCase);
             if (!isShellContainer && !ClientProcesses.Contains(processName))
             {
                 return false;
             }
 
+            IntPtr top = isTopLevel ? hWnd : topHandle;
             window = new RemoteWindow
             {
                 Handle = hWnd,
+                TopHandle = top,
                 Process = processName,
                 ClassName = className,
-                Title = GetWindowText(hWnd),
+                Title = GetWindowText(top),
                 IsShellContainer = isShellContainer,
-                IsMinimized = NativeMethods.IsIconic(hWnd)
+                IsTopLevel = isTopLevel,
+                IsMinimized = NativeMethods.IsIconic(top)
             };
             return true;
         }
@@ -138,11 +187,11 @@ namespace CaffeineForWindowsApp
         }
 
         /// <summary>
-        /// Focus-based fallback for clients whose window procedure ignores posted key
-        /// messages. Only worth calling when the local desktop is idle, because the window
-        /// has to come to the foreground for SendInput to reach it.
+        /// Focus-based path for clients whose window procedure ignores posted key
+        /// messages. Only worth calling when the local desktop is idle, because the
+        /// window has to come to the foreground for SendInput to reach it.
         /// </summary>
-        public static bool FocusAndSendKey(IntPtr hWnd, ushort virtualKey, out int win32Error)
+        public static bool FocusAndSendKey(IntPtr topLevelWindow, ushort virtualKey, out int win32Error)
         {
             win32Error = 0;
             IntPtr previous = NativeMethods.GetForegroundWindow();
@@ -155,10 +204,10 @@ namespace CaffeineForWindowsApp
 
             try
             {
-                NativeMethods.SetForegroundWindow(hWnd);
+                NativeMethods.SetForegroundWindow(topLevelWindow);
                 Thread.Sleep(80);
                 bool sent = SessionKeeper.SendKey(virtualKey, out win32Error);
-                if (previous != IntPtr.Zero && previous != hWnd)
+                if (previous != IntPtr.Zero && previous != topLevelWindow)
                 {
                     NativeMethods.SetForegroundWindow(previous);
                 }
@@ -191,10 +240,12 @@ namespace CaffeineForWindowsApp
         public static string Describe(RemoteWindow window)
         {
             return string.Format(
-                "{0} | class={1} | pid-window=0x{2:X} | {3}{4}",
+                "{0} | {1} | class={2} | 0x{3:X}{4} | {5}{6}",
                 window.Process,
+                window.IsTopLevel ? "top" : "child",
                 string.IsNullOrEmpty(window.ClassName) ? "(none)" : window.ClassName,
                 window.Handle.ToInt64(),
+                window.IsShellContainer ? " | shell container" : string.Empty,
                 string.IsNullOrEmpty(window.Title) ? "(untitled)" : window.Title,
                 window.IsMinimized ? " [minimized]" : string.Empty);
         }

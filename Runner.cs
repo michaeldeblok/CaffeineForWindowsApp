@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 
@@ -96,6 +97,10 @@ namespace CaffeineForWindowsApp
                 return PokeResult.Skipped("no Windows App or Remote Desktop session window on this desktop");
             }
 
+            var detail = new List<string>();
+
+            // Posted messages need no focus, survive a locked local desktop, and reach a
+            // minimized window. Always send them first.
             int posted = 0;
             bool sawShellContainer = false;
             foreach (RemoteWindow window in windows)
@@ -111,34 +116,51 @@ namespace CaffeineForWindowsApp
                 }
             }
 
-            if (posted > 0 && sawShellContainer)
-            {
-                return PokeResult.Sent("key posted to " + posted + " session window(s)", posted);
-            }
+            detail.Add(string.Format(
+                CultureInfo.InvariantCulture,
+                "posted to {0}/{1} window(s){2}",
+                posted, windows.Count,
+                sawShellContainer ? ", shell container present" : ", no shell container"));
 
-            if (cfg.ClientFallbackToSendInput)
+            // Second path for clients that ignore posted keys. It costs a brief focus
+            // change, so it waits for an idle desktop unless the session window is
+            // already in front.
+            bool sentInput = false;
+            RemoteWindow focusTarget = windows.Find(delegate(RemoteWindow w) { return w.IsTopLevel && !w.IsMinimized; });
+
+            if (!cfg.ClientFallbackToSendInput)
             {
+                detail.Add("SendInput disabled in config");
+            }
+            else if (focusTarget == null)
+            {
+                detail.Add("SendInput skipped, session window minimized");
+            }
+            else
+            {
+                IntPtr foreground = NativeMethods.GetForegroundWindow();
+                bool alreadyFocused = foreground == focusTarget.TopHandle;
                 int idle = SessionKeeper.GetIdleSeconds();
-                bool localIdle = idle < 0 || idle >= 60;
-                if (localIdle)
+                bool idleEnough = idle < 0 || idle >= cfg.ClientFallbackIdleSeconds;
+
+                if (alreadyFocused || idleEnough)
                 {
                     int error;
-                    if (ClientKeeper.FocusAndSendKey(windows[0].Handle, (ushort)cfg.KeyValue, out error))
-                    {
-                        return PokeResult.Sent("SendInput fallback used, key sent to " + windows[0].Process, 1);
-                    }
-
-                    return PokeResult.Failed("SendInput fallback failed, win32 error " + error);
+                    sentInput = ClientKeeper.FocusAndSendKey(focusTarget.TopHandle, (ushort)cfg.KeyValue, out error);
+                    detail.Add(sentInput ? "SendInput delivered" : "SendInput failed, error " + error);
                 }
-
-                return PokeResult.Skipped(string.Format(
-                    CultureInfo.InvariantCulture,
-                    "posted to {0} window(s), no shell container, desktop active {1}s ago", posted, idle));
+                else
+                {
+                    detail.Add(string.Format(CultureInfo.InvariantCulture, "SendInput skipped, desktop active {0}s ago", idle));
+                }
             }
 
-            return posted > 0
-                ? PokeResult.Sent("key posted to " + posted + " window(s)", posted)
-                : PokeResult.Failed("PostMessage failed on every candidate window");
+            if (posted == 0 && !sentInput)
+            {
+                return PokeResult.Failed(string.Join("; ", detail.ToArray()));
+            }
+
+            return PokeResult.Sent(string.Join("; ", detail.ToArray()), posted);
         }
     }
 }
