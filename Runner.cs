@@ -89,6 +89,10 @@ namespace CaffeineForWindowsApp
             return PokeResult.Sent("input injected into this session (" + idleText + ", " + verify + ")", 1);
         }
 
+        // Round-robin across the session windows so every session periodically gets
+        // real input, not just whichever window sorts first.
+        private static int _sendInputCursor;
+
         private static PokeResult PokeClient(AppConfig cfg)
         {
             var windows = ClientKeeper.FindSessionWindows();
@@ -100,14 +104,20 @@ namespace CaffeineForWindowsApp
             var detail = new List<string>();
 
             // Posted messages need no focus, survive a locked local desktop, and reach a
-            // minimized window. Always send them first.
+            // minimized window. Always send them first, to every window.
             int posted = 0;
+            int minimizedCount = 0;
             bool sawShellContainer = false;
             foreach (RemoteWindow window in windows)
             {
                 if (window.IsShellContainer)
                 {
                     sawShellContainer = true;
+                }
+
+                if (window.IsMinimized)
+                {
+                    minimizedCount++;
                 }
 
                 if (ClientKeeper.PostKey(window.Handle, (ushort)cfg.KeyValue))
@@ -118,26 +128,32 @@ namespace CaffeineForWindowsApp
 
             detail.Add(string.Format(
                 CultureInfo.InvariantCulture,
-                "posted to {0}/{1} window(s){2}",
+                "posted to {0}/{1} window(s){2}{3}",
                 posted, windows.Count,
+                minimizedCount > 0 ? ", " + minimizedCount + " minimized" : string.Empty,
                 sawShellContainer ? ", shell container present" : ", no shell container"));
 
             // Second path for clients that ignore posted keys. It costs a brief focus
             // change, so it waits for an idle desktop unless the session window is
-            // already in front.
+            // already in front. The target rotates so each session takes its turn.
             bool sentInput = false;
-            RemoteWindow focusTarget = windows.Find(delegate(RemoteWindow w) { return w.IsTopLevel && !w.IsMinimized; });
+            var sendTargets = windows.FindAll(delegate(RemoteWindow w) { return w.IsTopLevel && !w.IsMinimized; });
 
             if (!cfg.ClientFallbackToSendInput)
             {
                 detail.Add("SendInput disabled in config");
             }
-            else if (focusTarget == null)
+            else if (sendTargets.Count == 0)
             {
-                detail.Add("SendInput skipped, session window minimized");
+                detail.Add("SendInput skipped, every session window is minimized");
             }
             else
             {
+                int index = _sendInputCursor % sendTargets.Count;
+                _sendInputCursor = (_sendInputCursor + 1) % sendTargets.Count;
+                RemoteWindow focusTarget = sendTargets[index];
+                string label = (index + 1) + "/" + sendTargets.Count + " \"" + ShortTitle(focusTarget.Title) + "\"";
+
                 IntPtr foreground = NativeMethods.GetForegroundWindow();
                 bool alreadyFocused = foreground == focusTarget.TopHandle;
                 int idle = SessionKeeper.GetIdleSeconds();
@@ -147,11 +163,13 @@ namespace CaffeineForWindowsApp
                 {
                     int error;
                     sentInput = ClientKeeper.FocusAndSendKey(focusTarget.TopHandle, (ushort)cfg.KeyValue, out error);
-                    detail.Add(sentInput ? "SendInput delivered" : "SendInput failed, error " + error);
+                    detail.Add(sentInput
+                        ? "SendInput delivered to window " + label
+                        : "SendInput failed at window " + label + ", error " + error);
                 }
                 else
                 {
-                    detail.Add(string.Format(CultureInfo.InvariantCulture, "SendInput skipped, desktop active {0}s ago", idle));
+                    detail.Add(string.Format(CultureInfo.InvariantCulture, "SendInput held, desktop active {0}s ago, next window {1}", idle, label));
                 }
             }
 
@@ -161,6 +179,16 @@ namespace CaffeineForWindowsApp
             }
 
             return PokeResult.Sent(string.Join("; ", detail.ToArray()), posted);
+        }
+
+        private static string ShortTitle(string title)
+        {
+            if (string.IsNullOrEmpty(title))
+            {
+                return "(untitled)";
+            }
+
+            return title.Length <= 36 ? title : title.Substring(0, 36) + "...";
         }
     }
 }

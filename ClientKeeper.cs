@@ -17,6 +17,7 @@ namespace CaffeineForWindowsApp
         public bool IsShellContainer;
         public bool IsTopLevel;
         public bool IsMinimized;
+        public bool IsVisible = true;
     }
 
     /// <summary>
@@ -113,29 +114,41 @@ namespace CaffeineForWindowsApp
         {
             window = null;
 
-            if (!NativeMethods.IsWindowVisible(hWnd))
-            {
-                return false;
-            }
-
             string className = GetClassName(hWnd);
             bool isShellContainer = string.Equals(className, "TscShellContainerClass", StringComparison.OrdinalIgnoreCase);
             bool isTopLevel = topHandle == IntPtr.Zero;
+            IntPtr top = isTopLevel ? hWnd : topHandle;
+            bool iconic = NativeMethods.IsIconic(top);
+            bool visible = NativeMethods.IsWindowVisible(hWnd);
 
-            NativeMethods.RECT rect;
-            if (NativeMethods.GetWindowRect(hWnd, out rect))
+            // A top-level session window must be visible. Children may be hidden: a
+            // tabbed client keeps one RDP control per session and shows only the active
+            // one, and a posted key still reaches a hidden control.
+            if (!visible && (isTopLevel || !isShellContainer))
             {
-                int width = rect.Right - rect.Left;
-                int height = rect.Bottom - rect.Top;
-                int minimum = isShellContainer ? 50 : 120;
-                if (width < minimum || height < minimum)
+                return false;
+            }
+
+            // GetWindowRect on a minimized window reports the off-screen -32000
+            // placement, so the size gate only applies to windows that are visible and
+            // not minimized. Dropping this check lost every minimized session window.
+            if (visible && !iconic)
+            {
+                NativeMethods.RECT rect;
+                if (NativeMethods.GetWindowRect(hWnd, out rect))
+                {
+                    int width = rect.Right - rect.Left;
+                    int height = rect.Bottom - rect.Top;
+                    int minimum = isShellContainer ? 50 : 120;
+                    if (width < minimum || height < minimum)
+                    {
+                        return false;
+                    }
+                }
+                else if (!isShellContainer)
                 {
                     return false;
                 }
-            }
-            else if (!isShellContainer)
-            {
-                return false;
             }
 
             uint pid;
@@ -160,7 +173,6 @@ namespace CaffeineForWindowsApp
                 return false;
             }
 
-            IntPtr top = isTopLevel ? hWnd : topHandle;
             window = new RemoteWindow
             {
                 Handle = hWnd,
@@ -170,7 +182,8 @@ namespace CaffeineForWindowsApp
                 Title = GetWindowText(top),
                 IsShellContainer = isShellContainer,
                 IsTopLevel = isTopLevel,
-                IsMinimized = NativeMethods.IsIconic(top)
+                IsMinimized = iconic,
+                IsVisible = visible
             };
             return true;
         }
@@ -240,14 +253,15 @@ namespace CaffeineForWindowsApp
         public static string Describe(RemoteWindow window)
         {
             return string.Format(
-                "{0} | {1} | class={2} | 0x{3:X}{4} | {5}{6}",
+                "{0} | {1} | class={2} | 0x{3:X}{4} | {5}{6}{7}",
                 window.Process,
                 window.IsTopLevel ? "top" : "child",
                 string.IsNullOrEmpty(window.ClassName) ? "(none)" : window.ClassName,
                 window.Handle.ToInt64(),
                 window.IsShellContainer ? " | shell container" : string.Empty,
                 string.IsNullOrEmpty(window.Title) ? "(untitled)" : window.Title,
-                window.IsMinimized ? " [minimized]" : string.Empty);
+                window.IsMinimized ? " [minimized]" : string.Empty,
+                window.IsVisible ? string.Empty : " [hidden]");
         }
     }
 }

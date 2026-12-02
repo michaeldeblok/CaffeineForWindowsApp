@@ -8,7 +8,8 @@
 set -uo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-PREFIX=${WINEPREFIX:-$HOME/.hermes/cache/scratch/wineprefix}
+# Persistent prefix: a prefix under the 24h-pruned scratch dir loses wine-mono.
+PREFIX=${WINEPREFIX:-$HOME/.cache/wine-net48-prefix}
 DISPLAY_NUM=${DISPLAY_NUM:-:99}
 APP="$REPO/bin/Release/net48/CaffeineForWindowsApp.exe"
 CLIENT="$REPO/tools/TestClient/bin/Release/net48/msrdc.exe"
@@ -69,3 +70,24 @@ run_case "postmessage" 0 60
 
 echo "### case 2: SendInput fallback allowed"
 run_case "sendinput-fallback" 1 0
+
+echo "### case 3: minimized session window still receives posted keys"
+printf 'Mode=client\nClientFallbackToSendInput=1\nClientFallbackIdleSeconds=0\nDebugLog=1\n' > "$CFG"
+: > "$KEYS"
+wine "$CLIENT" "Z:$KEYS" 20 2 >/dev/null 2>&1 &
+CLIENT_PID=$!
+sleep 6
+
+wine "$APP" --once --mode client --config "Z:$CFG" > "$OUT" 2>&1
+rc=$?
+sleep 1
+
+echo "=== minimized (exit $rc) ==="
+tr -d '\r' < "$OUT" | grep -v '^$'
+echo "--- key messages received by the fake client ---"
+tr -d '\r' < "$KEYS"
+if grep -q 'KEYDOWN vk=126' "$KEYS" && grep -q 'minimized' "$OUT"; then
+    echo "PASS: F15 reached the minimized window and SendInput correctly held back"
+else
+    echo "FAIL: minimized window missed the keepalive or SendInput ran anyway"
+fi

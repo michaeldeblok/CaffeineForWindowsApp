@@ -17,9 +17,17 @@ The session host decides when a session is idle, and it measures from the last i
 Two delivery paths run on each tick, in this order.
 
 1. `PostMessage(WM_KEYDOWN)` and `WM_KEYUP` with F15 to every window of the Windows App process, child windows included. The RDP ActiveX (`rdclientax.dll`) lives inside that window tree, and the container class varies between builds, so discovery is process-based. Posted messages need no focus, which means this path works while the session window is minimized and while the local desktop is locked.
-2. `SendInput` with the session window in front, for clients whose window procedure ignores posted keys. It restores the previous foreground window within about 100ms and only runs when the local desktop has been idle long enough that the focus change goes unnoticed.
+2. `SendInput` with a session window in front, for clients whose window procedure ignores posted keys. It restores the previous foreground window within about 100ms and only runs when the local desktop has been idle long enough that the focus change goes unnoticed. The target rotates across open sessions, one window per tick, so every session takes its turn.
 
 The log records which path delivered and how many windows accepted the message.
+
+## Multiple sessions
+
+Every session window gets a posted key on every tick, minimized or not. A minimized window reports a bogus off-screen rectangle to `GetWindowRect`, so builds before 1.2.0 silently dropped minimized sessions from the list; 1.2.0 keeps them.
+
+The SendInput path visits one window per tick in rotation. Five sessions at a 120-second interval give each window real input every ten minutes, which covers idle limits of fifteen minutes and up. Shorten `TimerIntervalSeconds` when the host enforces something tighter.
+
+Sessions that share one window as tabs receive input only in the active tab. `--status` prints the window count: one top-level window with several sessions open means tabs, and opening each session in its own window fixes it.
 
 ## Requirements
 
@@ -32,8 +40,8 @@ The log records which path delivered and how many windows accepted the message.
 Per-user, no admin, on the desktop that runs Windows App:
 
 ```powershell
-Expand-Archive .\CaffeineForWindowsApp-1.1.0.zip -DestinationPath .
-cd CaffeineForWindowsApp-1.1.0
+Expand-Archive .\CaffeineForWindowsApp-1.2.0.zip -DestinationPath .
+cd CaffeineForWindowsApp-1.2.0
 .\install.ps1
 ```
 
@@ -89,6 +97,7 @@ Windows 365 can hibernate or shut down a Cloud PC on disconnect. Preventing the 
 - `no Windows App or Remote Desktop session window`: the client is closed or connected under a different user. Start the client, sign in, and run `--selftest` again.
 - `PostMessage refused by every window`: every `PostMessage` call failed, which points at a window handle that closed mid-tick. The next tick picks up the new window.
 - The session still drops with the client minimized: this build ignores posted keys, and SendInput cannot reach a minimized window. Leave the client window visible, or set `ClientFallbackIdleSeconds=0` and keep it in front.
+- One session out of several still drops: run `--status` and find that session's window. Minimized windows receive posted keys; if the host ignores them for that window, bring it back up so the SendInput rotation can reach it.
 - The session drops while you work locally for long stretches: the SendInput path is waiting for `ClientFallbackIdleSeconds` of local idle. Lower it to 10 to shorten the wait.
 - The log shows a keepalive every interval and the session drops anyway: a different policy is in force. Compare the host pool RDP properties with the Intune session time limits.
 

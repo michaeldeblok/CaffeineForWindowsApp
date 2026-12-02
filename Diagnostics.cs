@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -108,6 +109,8 @@ namespace CaffeineForWindowsApp
                     sb.AppendLine(posted > 0
                         ? "  [ok]   PostMessage accepted by " + posted + " of " + windows.Count + " window(s)"
                         : "  [warn] PostMessage refused by every window, SendInput fallback is the only path");
+
+                    AppendWindowSummary(sb, windows);
                 }
             }
             else
@@ -164,10 +167,48 @@ namespace CaffeineForWindowsApp
                 {
                     sb.AppendLine("  " + ClientKeeper.Describe(window));
                 }
+
+                AppendWindowSummary(sb, windows);
             }
 
             Console.WriteLine(sb.ToString());
             return 0;
+        }
+
+        private static void AppendWindowSummary(StringBuilder sb, List<RemoteWindow> windows)
+        {
+            int top = 0;
+            int minimized = 0;
+            int hidden = 0;
+            foreach (RemoteWindow window in windows)
+            {
+                if (window.IsTopLevel)
+                {
+                    top++;
+                }
+
+                if (window.IsMinimized)
+                {
+                    minimized++;
+                }
+
+                if (!window.IsVisible)
+                {
+                    hidden++;
+                }
+            }
+
+            sb.AppendLine(string.Format(
+                CultureInfo.InvariantCulture,
+                "  [info] {0} window(s): {1} top-level, {2} child, {3} minimized, {4} hidden",
+                windows.Count, top, windows.Count - top, minimized, hidden));
+
+            if (top == 1)
+            {
+                sb.AppendLine("  [info] one top-level client window: when several sessions share it, only the");
+                sb.AppendLine("         active tab receives input. Open each session in its own window when the");
+                sb.AppendLine("         client offers that setting.");
+            }
         }
 
         private static string Version

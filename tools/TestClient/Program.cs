@@ -36,6 +36,26 @@ namespace TestClient
             };
             timer.Start();
 
+            // Optional third argument: minimize after N seconds, to exercise the
+            // minimized-window path. GetWindowRect on a minimized window reports the
+            // -32000 placement on Windows, so the state is logged with the rect.
+            if (args.Length > 2)
+            {
+                int minimizeAfter;
+                if (int.TryParse(args[2], out minimizeAfter) && minimizeAfter > 0)
+                {
+                    var minimizeTimer = new Timer();
+                    minimizeTimer.Interval = minimizeAfter * 1000;
+                    minimizeTimer.Tick += delegate
+                    {
+                        minimizeTimer.Stop();
+                        form.WindowState = FormWindowState.Minimized;
+                        form.LogState("minimized");
+                    };
+                    minimizeTimer.Start();
+                }
+            }
+
             Application.Run(form);
         }
     }
@@ -52,6 +72,13 @@ namespace TestClient
             Height = 600;
             StartPosition = FormStartPosition.CenterScreen;
             File.WriteAllText(_logPath, "ready pid=" + System.Diagnostics.Process.GetCurrentProcess().Id + "\r\n");
+        }
+
+        public void LogState(string state)
+        {
+            File.AppendAllText(
+                _logPath,
+                state + " location=" + Location.X + "," + Location.Y + " size=" + Size.Width + "x" + Size.Height + "\r\n");
         }
 
         protected override void WndProc(ref Message m)
