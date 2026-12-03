@@ -81,6 +81,12 @@ namespace TestClient
                 state + " location=" + Location.X + "," + Location.Y + " size=" + Size.Width + "x" + Size.Height + "\r\n");
         }
 
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LogState("state=" + WindowState);
+        }
+
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == 0x0100 || m.Msg == 0x0101)

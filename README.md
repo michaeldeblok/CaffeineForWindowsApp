@@ -17,7 +17,7 @@ The session host decides when a session is idle, and it measures from the last i
 Two delivery paths run on each tick, in this order.
 
 1. `PostMessage(WM_KEYDOWN)` and `WM_KEYUP` with F15 to every window of the Windows App process, child windows included. The RDP ActiveX (`rdclientax.dll`) lives inside that window tree, and the container class varies between builds, so discovery is process-based. Posted messages need no focus, which means this path works while the session window is minimized and while the local desktop is locked.
-2. `SendInput` with a session window in front, for clients whose window procedure ignores posted keys. It restores the previous foreground window within about 100ms and only runs when the local desktop has been idle long enough that the focus change goes unnoticed. The target rotates across open sessions, one window per tick, so every session takes its turn.
+2. `SendInput` with a session window in front, for clients whose window procedure ignores posted keys. It restores the previous foreground window within about 100ms and runs on every non-minimized window each tick. The idle gate keeps the focus change away from an active desktop, and `ClientMaxInputGapSeconds` overrides the gate once a window has gone too long without real input.
 
 The log records which path delivered and how many windows accepted the message.
 
@@ -25,7 +25,11 @@ The log records which path delivered and how many windows accepted the message.
 
 Every session window gets a posted key on every tick, minimized or not. A minimized window reports a bogus off-screen rectangle to `GetWindowRect`, so builds before 1.2.0 silently dropped minimized sessions from the list; 1.2.0 keeps them.
 
-The SendInput path reaches every non-minimized window on every tick. The window in front takes no focus change; the others take a brief one, which the idle gate keeps away from an active desktop. A lock policy shorter than `TimerIntervalSeconds` still fires, so shorten the interval when a host enforces something tight.
+The SendInput path reaches every non-minimized window on every tick. The window in front takes no focus change; the others take a brief one, which the idle gate keeps away from an active desktop.
+
+An idle gate alone starves background sessions while you type somewhere else, so `ClientMaxInputGapSeconds` (default 240) forces real input to a window once it has gone that long without any, gate or no gate. A host with a five-minute disconnect time survives the defaults: a 240-second worst-case gap beats a 300-second policy.
+
+A minimized window cannot take a focus change. `ClientRestoreMinimized` (default 1) restores one briefly when its gap runs out, sends the key, and minimizes it again.
 
 Sessions that share one window as tabs receive input only in the active tab. `--status` prints the window count: one top-level window with several sessions open means tabs, and opening each session in its own window fixes it.
 
@@ -40,8 +44,8 @@ Sessions that share one window as tabs receive input only in the active tab. `--
 Per-user, no admin, on the desktop that runs Windows App:
 
 ```powershell
-Expand-Archive .\CaffeineForWindowsApp-1.2.1.zip -DestinationPath .
-cd CaffeineForWindowsApp-1.2.1
+Expand-Archive .\CaffeineForWindowsApp-1.3.0.zip -DestinationPath .
+cd CaffeineForWindowsApp-1.3.0
 .\install.ps1
 ```
 
@@ -66,6 +70,8 @@ Remove it with `.\install.ps1 -Uninstall`. Add `-Machine` when you installed tha
 - `Mode` default `auto`. `client` forces the outside path. `session` is for the case where you can install inside a Cloud PC after all, and `auto` picks session only when the process runs in an RDP session.
 - `ClientFallbackToSendInput` default `1`. Enables the second delivery path.
 - `ClientFallbackIdleSeconds` default `60`. Local idle time required before the SendInput path may take focus. `0` takes focus on every tick.
+- `ClientMaxInputGapSeconds` default `240`. A background session window goes at most this long without real input, even while you type. `0` turns the cap off.
+- `ClientRestoreMinimized` default `1`. Restore a minimized session window briefly when its gap runs out, then minimize it again.
 - `SkipWhenActiveSeconds` default `0`. Set 60 to skip a tick while you have been typing on the local desktop.
 - `DebugLog` default `0`.
 
@@ -98,7 +104,7 @@ Windows 365 can hibernate or shut down a Cloud PC on disconnect. Preventing the 
 - `PostMessage refused by every window`: every `PostMessage` call failed, which points at a window handle that closed mid-tick. The next tick picks up the new window.
 - The session still drops with the client minimized: this build ignores posted keys, and SendInput cannot reach a minimized window. Leave the client window visible, or set `ClientFallbackIdleSeconds=0` and keep it in front.
 - One session out of several still drops: run `--status` and find that session's window. Minimized windows receive posted keys; if the host ignores them for that window, bring it back up so the SendInput pass can reach it.
-- The session drops while you work locally for long stretches: the SendInput path is waiting for `ClientFallbackIdleSeconds` of local idle. Lower it to 10 to shorten the wait.
+- The session drops while you work locally for long stretches: a background window goes at most `ClientMaxInputGapSeconds` without real input, whatever the idle gate says. Set it below the host's disconnect time; a five-minute policy needs 240 or less, and a tighter one needs less.
 - The log shows a keepalive every interval and the session drops anyway: a different policy is in force. Compare the host pool RDP properties with the Intune session time limits.
 
 ## Build

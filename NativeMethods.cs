@@ -100,6 +100,12 @@ namespace CaffeineForWindowsApp
         [DllImport("user32.dll", SetLastError = true)]
         internal static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
+        [DllImport("user32.dll")]
+        internal static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        internal const int SW_RESTORE = 9;
+        internal const int SW_MINIMIZE = 6;
+
         [DllImport("user32.dll", SetLastError = true)]
         internal static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
 

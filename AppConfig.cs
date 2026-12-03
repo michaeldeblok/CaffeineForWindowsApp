@@ -23,6 +23,8 @@ namespace CaffeineForWindowsApp
         public bool KeepDisplayAwake = true;
         public bool ClientFallbackToSendInput = true;
         public int ClientFallbackIdleSeconds = 60;
+        public int ClientMaxInputGapSeconds = 240;
+        public bool ClientRestoreMinimized = true;
         public bool DebugLog;
 
         public string Path { get; private set; }
@@ -100,6 +102,12 @@ namespace CaffeineForWindowsApp
                     case "clientfallbackidleseconds":
                         cfg.ClientFallbackIdleSeconds = ParseInt(value, cfg.ClientFallbackIdleSeconds);
                         break;
+                    case "clientmaxinputgapseconds":
+                        cfg.ClientMaxInputGapSeconds = ParseInt(value, cfg.ClientMaxInputGapSeconds);
+                        break;
+                    case "clientrestoreminimized":
+                        cfg.ClientRestoreMinimized = ParseBool(value, cfg.ClientRestoreMinimized);
+                        break;
                     case "debuglog":
                         cfg.DebugLog = ParseBool(value, cfg.DebugLog);
                         break;
@@ -130,6 +138,11 @@ namespace CaffeineForWindowsApp
             if (ClientFallbackIdleSeconds < 0)
             {
                 ClientFallbackIdleSeconds = 0;
+            }
+
+            if (ClientMaxInputGapSeconds < 0)
+            {
+                ClientMaxInputGapSeconds = 0;
             }
 
             string mode = (Mode ?? string.Empty).Trim().ToLowerInvariant();
@@ -174,6 +187,15 @@ namespace CaffeineForWindowsApp
             sb.AppendLine("# window is minimized or already in front.");
             sb.AppendLine("ClientFallbackIdleSeconds=" + ClientFallbackIdleSeconds.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine();
+            sb.AppendLine("# A background session window goes at most this many seconds without real");
+            sb.AppendLine("# input, even while you are typing somewhere else. Hosts with a short");
+            sb.AppendLine("# disconnect time need this. 0 disables the guarantee.");
+            sb.AppendLine("ClientMaxInputGapSeconds=" + ClientMaxInputGapSeconds.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine();
+            sb.AppendLine("# Restore a minimized session window briefly when its gap runs out, then");
+            sb.AppendLine("# minimize it again. 1 or 0.");
+            sb.AppendLine("ClientRestoreMinimized=" + (ClientRestoreMinimized ? "1" : "0"));
+            sb.AppendLine();
             sb.AppendLine("# Verbose per-tick logging. 1 or 0.");
             sb.AppendLine("DebugLog=" + (DebugLog ? "1" : "0"));
 
@@ -191,9 +213,10 @@ namespace CaffeineForWindowsApp
         {
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "KeyValue={0} Interval={1}s Mode={2} SkipWhenActive={3}s KeepDisplayAwake={4} ClientFallback={5} ClientFallbackIdle={6}s",
+                "KeyValue={0} Interval={1}s Mode={2} SkipWhenActive={3}s KeepDisplayAwake={4} ClientFallback={5} ClientFallbackIdle={6}s Gap={7}s RestoreMin={8}",
                 KeyValue, TimerIntervalSeconds, Mode, SkipWhenActiveSeconds,
-                KeepDisplayAwake ? 1 : 0, ClientFallbackToSendInput ? 1 : 0, ClientFallbackIdleSeconds);
+                KeepDisplayAwake ? 1 : 0, ClientFallbackToSendInput ? 1 : 0, ClientFallbackIdleSeconds,
+                ClientMaxInputGapSeconds, ClientRestoreMinimized ? 1 : 0);
         }
 
         private static int ParseInt(string value, int fallback)

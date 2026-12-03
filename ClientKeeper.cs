@@ -236,6 +236,25 @@ namespace CaffeineForWindowsApp
             }
         }
 
+        /// <summary>
+        /// A minimized window cannot take a focus change, so restore it, send the key,
+        /// and put it back. Only worth the flash when the window's real-input gap has
+        /// run out; a posted key alone does not reach every host.
+        /// </summary>
+        public static bool RestoreAndSendKey(IntPtr topLevelWindow, ushort virtualKey, out int win32Error)
+        {
+            NativeMethods.ShowWindow(topLevelWindow, NativeMethods.SW_RESTORE);
+            Thread.Sleep(150);
+            try
+            {
+                return FocusAndSendKey(topLevelWindow, virtualKey, out win32Error);
+            }
+            finally
+            {
+                NativeMethods.ShowWindow(topLevelWindow, NativeMethods.SW_MINIMIZE);
+            }
+        }
+
         private static string GetClassName(IntPtr hWnd)
         {
             var buffer = new StringBuilder(256);
