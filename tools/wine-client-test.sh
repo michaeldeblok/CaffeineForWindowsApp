@@ -19,8 +19,9 @@ CFG=$(mktemp /tmp/caffeine-cfg.XXXXXX.ini)
 
 cleanup() {
     [ -n "${CLIENT_PID:-}" ] && kill "$CLIENT_PID" 2>/dev/null
+    [ -n "${CLIENT_PID2:-}" ] && kill "$CLIENT_PID2" 2>/dev/null
     [ -n "${XVFB_PID:-}" ] && kill "$XVFB_PID" 2>/dev/null
-    rm -f "$KEYS" "$OUT" "$CFG"
+    rm -f "$KEYS" "${KEYS2:-}" "$OUT" "$CFG"
 }
 trap cleanup EXIT
 
@@ -68,8 +69,39 @@ run_case() {
 echo "### case 1: posted message only"
 run_case "postmessage" 0 60
 
-echo "### case 2: SendInput fallback allowed"
-run_case "sendinput-fallback" 1 0
+echo "### case 2: SendInput reaches every session window in one tick"
+printf 'Mode=client\nClientFallbackToSendInput=1\nClientFallbackIdleSeconds=0\nDebugLog=1\n' > "$CFG"
+: > "$KEYS"
+KEYS2=$(mktemp /tmp/caffeine-keys2.XXXXXX.log)
+: > "$KEYS2"
+wine "$CLIENT" "Z:$KEYS" 25 >/dev/null 2>&1 &
+CLIENT_PID=$!
+wine "$CLIENT" "Z:$KEYS2" 25 >/dev/null 2>&1 &
+CLIENT_PID2=$!
+sleep 7
+
+wine "$APP" --once --mode client --config "Z:$CFG" > "$OUT" 2>&1
+rc=$?
+sleep 1
+
+echo "=== multi-window (exit $rc) ==="
+tr -d '\r' < "$OUT" | grep -v '^$'
+echo "--- key messages received by client 1 ---"
+tr -d '\r' < "$KEYS"
+echo "--- key messages received by client 2 ---"
+tr -d '\r' < "$KEYS2"
+if grep -q 'KEYDOWN vk=126' "$KEYS" && grep -q 'KEYDOWN vk=126' "$KEYS2"; then
+    echo "PASS: F15 reached both session windows in one tick"
+else
+    echo "FAIL: a session window missed the SendInput pass"
+fi
+
+kill "$CLIENT_PID" 2>/dev/null
+kill "$CLIENT_PID2" 2>/dev/null
+wait "$CLIENT_PID" 2>/dev/null
+wait "$CLIENT_PID2" 2>/dev/null
+unset CLIENT_PID CLIENT_PID2
+sleep 1
 
 echo "### case 3: minimized session window still receives posted keys"
 printf 'Mode=client\nClientFallbackToSendInput=1\nClientFallbackIdleSeconds=0\nDebugLog=1\n' > "$CFG"

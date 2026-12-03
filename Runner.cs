@@ -89,10 +89,6 @@ namespace CaffeineForWindowsApp
             return PokeResult.Sent("input injected into this session (" + idleText + ", " + verify + ")", 1);
         }
 
-        // Round-robin across the session windows so every session periodically gets
-        // real input, not just whichever window sorts first.
-        private static int _sendInputCursor;
-
         private static PokeResult PokeClient(AppConfig cfg)
         {
             var windows = ClientKeeper.FindSessionWindows();
@@ -133,9 +129,12 @@ namespace CaffeineForWindowsApp
                 minimizedCount > 0 ? ", " + minimizedCount + " minimized" : string.Empty,
                 sawShellContainer ? ", shell container present" : ", no shell container"));
 
-            // Second path for clients that ignore posted keys. It costs a brief focus
-            // change, so it waits for an idle desktop unless the session window is
-            // already in front. The target rotates so each session takes its turn.
+            // Second path for clients that ignore posted keys. Every non-minimized
+            // window gets real input on every tick: the window in front needs no focus
+            // change, the others take a brief dance that the idle gate keeps away from an
+            // active desktop. Visiting one window per tick diluted the cadence to
+            // interval x window count and let short lock policies fire (the 1.2.0
+            // regression).
             bool sentInput = false;
             var sendTargets = windows.FindAll(delegate(RemoteWindow w) { return w.IsTopLevel && !w.IsMinimized; });
 
@@ -149,27 +148,40 @@ namespace CaffeineForWindowsApp
             }
             else
             {
-                int index = _sendInputCursor % sendTargets.Count;
-                _sendInputCursor = (_sendInputCursor + 1) % sendTargets.Count;
-                RemoteWindow focusTarget = sendTargets[index];
-                string label = (index + 1) + "/" + sendTargets.Count + " \"" + ShortTitle(focusTarget.Title) + "\"";
-
                 IntPtr foreground = NativeMethods.GetForegroundWindow();
-                bool alreadyFocused = foreground == focusTarget.TopHandle;
                 int idle = SessionKeeper.GetIdleSeconds();
                 bool idleEnough = idle < 0 || idle >= cfg.ClientFallbackIdleSeconds;
 
-                if (alreadyFocused || idleEnough)
+                var fed = new List<string>();
+                foreach (RemoteWindow target in sendTargets)
                 {
+                    bool alreadyFocused = foreground == target.TopHandle;
+                    if (!alreadyFocused && !idleEnough)
+                    {
+                        continue;
+                    }
+
                     int error;
-                    sentInput = ClientKeeper.FocusAndSendKey(focusTarget.TopHandle, (ushort)cfg.KeyValue, out error);
-                    detail.Add(sentInput
-                        ? "SendInput delivered to window " + label
-                        : "SendInput failed at window " + label + ", error " + error);
+                    if (ClientKeeper.FocusAndSendKey(target.TopHandle, (ushort)cfg.KeyValue, out error))
+                    {
+                        sentInput = true;
+                        fed.Add("\"" + ShortTitle(target.Title) + "\"");
+                    }
+                    else
+                    {
+                        detail.Add("SendInput failed at \"" + ShortTitle(target.Title) + "\", error " + error);
+                    }
+                }
+
+                if (fed.Count > 0)
+                {
+                    detail.Add("SendInput delivered to " + fed.Count + "/" + sendTargets.Count + " window(s): " + string.Join(", ", fed.ToArray()));
                 }
                 else
                 {
-                    detail.Add(string.Format(CultureInfo.InvariantCulture, "SendInput held, desktop active {0}s ago, next window {1}", idle, label));
+                    detail.Add(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "SendInput held, desktop active {0}s ago, only the window in front gets real input", idle));
                 }
             }
 

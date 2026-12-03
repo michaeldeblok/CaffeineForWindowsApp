@@ -9,8 +9,8 @@
     <RootNamespace>CaffeineForWindowsApp</RootNamespace>
     <ApplicationIcon>Resources\caffeine.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.2.0</Version>
-    <FileVersion>1.2.0.0</FileVersion>
+    <Version>1.2.1</Version>
+    <FileVersion>1.2.1.0</FileVersion>
     <Product>Caffeine for Windows App</Product>
     <Company>Bonelli Systems</Company>
     <Description>Keeps Azure Virtual Desktop and Windows 365 sessions from idling out.</Description>
