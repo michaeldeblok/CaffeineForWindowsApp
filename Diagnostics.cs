@@ -110,6 +110,22 @@ namespace CaffeineForWindowsApp
                         ? "  [ok]   PostMessage accepted by " + posted + " of " + windows.Count + " window(s)"
                         : "  [warn] PostMessage refused by every window, SendInput fallback is the only path");
 
+                    RemoteWindow probe = windows.Find(delegate(RemoteWindow w) { return w.IsTopLevel && !w.IsMinimized; });
+                    if (probe != null)
+                    {
+                        int focusError;
+                        bool ok = ClientKeeper.FocusAndSendKey(probe.TopHandle, (ushort)cfg.KeyValue, out focusError);
+                        sb.AppendLine(ok
+                            ? "  [ok]   focus probe: real input delivered to the first session window"
+                            : (focusError == -2
+                                ? "  [warn] focus probe: the client refused to yield the foreground"
+                                : "  [warn] focus probe failed, error " + focusError));
+                    }
+                    else
+                    {
+                        sb.AppendLine("  [info] no visible session window available for a focus probe");
+                    }
+
                     AppendWindowSummary(sb, windows);
                 }
             }

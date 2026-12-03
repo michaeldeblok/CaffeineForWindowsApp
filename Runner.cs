@@ -179,7 +179,9 @@ namespace CaffeineForWindowsApp
                     }
                     else
                     {
-                        detail.Add("SendInput failed at \"" + ShortTitle(target.Title) + "\", error " + error);
+                        detail.Add(error == -2
+                            ? "focus not taken at \"" + ShortTitle(target.Title) + "\", the client kept the foreground"
+                            : "SendInput failed at \"" + ShortTitle(target.Title) + "\", error " + error);
                     }
                 }
 
@@ -222,7 +224,9 @@ namespace CaffeineForWindowsApp
                         }
                         else
                         {
-                            detail.Add("SendInput failed at minimized \"" + ShortTitle(target.Title) + "\", error " + error);
+                            detail.Add(error == -2
+                                ? "focus not taken at minimized \"" + ShortTitle(target.Title) + "\", the client kept the foreground"
+                                : "SendInput failed at minimized \"" + ShortTitle(target.Title) + "\", error " + error);
                         }
                     }
 

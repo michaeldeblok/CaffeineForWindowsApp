@@ -44,8 +44,8 @@ Sessions that share one window as tabs receive input only in the active tab. `--
 Per-user, no admin, on the desktop that runs Windows App:
 
 ```powershell
-Expand-Archive .\CaffeineForWindowsApp-1.3.0.zip -DestinationPath .
-cd CaffeineForWindowsApp-1.3.0
+Expand-Archive .\CaffeineForWindowsApp-1.3.1.zip -DestinationPath .
+cd CaffeineForWindowsApp-1.3.1
 .\install.ps1
 ```
 
@@ -105,6 +105,7 @@ Windows 365 can hibernate or shut down a Cloud PC on disconnect. Preventing the 
 - The session still drops with the client minimized: this build ignores posted keys, and SendInput cannot reach a minimized window. Leave the client window visible, or set `ClientFallbackIdleSeconds=0` and keep it in front.
 - One session out of several still drops: run `--status` and find that session's window. Minimized windows receive posted keys; if the host ignores them for that window, bring it back up so the SendInput pass can reach it.
 - The session drops while you work locally for long stretches: a background window goes at most `ClientMaxInputGapSeconds` without real input, whatever the idle gate says. Set it below the host's disconnect time; a five-minute policy needs 240 or less, and a tighter one needs less.
+- Log says `focus not taken`: Windows refused the focus change, so the tick injected nothing rather than send the key into whatever was in front. The gap clock keeps running and the next tick retries. Repeats every tick mean the client holds the foreground; run the tool in the same user session as the client and check for always-on-top windows over it.
 - The log shows a keepalive every interval and the session drops anyway: a different policy is in force. Compare the host pool RDP properties with the Intune session time limits.
 
 ## Build

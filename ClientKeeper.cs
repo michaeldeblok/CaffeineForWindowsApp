@@ -201,8 +201,9 @@ namespace CaffeineForWindowsApp
 
         /// <summary>
         /// Focus-based path for clients whose window procedure ignores posted key
-        /// messages. Only worth calling when the local desktop is idle, because the
-        /// window has to come to the foreground for SendInput to reach it.
+        /// messages. SendInput reaches whatever window is actually in front, so the
+        /// focus change is verified before injecting: a silent SetForegroundWindow
+        /// failure would send the key into the wrong window and still report success.
         /// </summary>
         public static bool FocusAndSendKey(IntPtr topLevelWindow, ushort virtualKey, out int win32Error)
         {
@@ -210,15 +211,39 @@ namespace CaffeineForWindowsApp
             IntPtr previous = NativeMethods.GetForegroundWindow();
             uint previousPid;
             uint previousThread = previous == IntPtr.Zero ? 0 : NativeMethods.GetWindowThreadProcessId(previous, out previousPid);
+            uint targetPid;
+            uint targetThread = NativeMethods.GetWindowThreadProcessId(topLevelWindow, out targetPid);
             uint currentThread = NativeMethods.GetCurrentThreadId();
-            bool attached = previousThread != 0
-                            && previousThread != currentThread
-                            && NativeMethods.AttachThreadInput(currentThread, previousThread, true);
+
+            bool attachedPrevious = previousThread != 0
+                                    && previousThread != currentThread
+                                    && NativeMethods.AttachThreadInput(currentThread, previousThread, true);
+            bool attachedTarget = targetThread != 0
+                                  && targetThread != currentThread
+                                  && targetThread != previousThread
+                                  && NativeMethods.AttachThreadInput(currentThread, targetThread, true);
 
             try
             {
-                NativeMethods.SetForegroundWindow(topLevelWindow);
-                Thread.Sleep(80);
+                bool focused = NativeMethods.GetForegroundWindow() == topLevelWindow;
+                for (int attempt = 0; attempt < 6 && !focused; attempt++)
+                {
+                    NativeMethods.SetForegroundWindow(topLevelWindow);
+                    Thread.Sleep(50);
+                    focused = NativeMethods.GetForegroundWindow() == topLevelWindow;
+                }
+
+                if (!focused)
+                {
+                    win32Error = -2;
+                    if (previous != IntPtr.Zero && previous != topLevelWindow)
+                    {
+                        NativeMethods.SetForegroundWindow(previous);
+                    }
+
+                    return false;
+                }
+
                 bool sent = SessionKeeper.SendKey(virtualKey, out win32Error);
                 if (previous != IntPtr.Zero && previous != topLevelWindow)
                 {
@@ -229,7 +254,12 @@ namespace CaffeineForWindowsApp
             }
             finally
             {
-                if (attached)
+                if (attachedTarget)
+                {
+                    NativeMethods.AttachThreadInput(currentThread, targetThread, false);
+                }
+
+                if (attachedPrevious)
                 {
                     NativeMethods.AttachThreadInput(currentThread, previousThread, false);
                 }
