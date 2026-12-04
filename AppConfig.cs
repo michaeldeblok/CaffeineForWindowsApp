@@ -23,8 +23,9 @@ namespace CaffeineForWindowsApp
         public bool KeepDisplayAwake = true;
         public bool ClientFallbackToSendInput = true;
         public int ClientFallbackIdleSeconds = 60;
-        public int ClientMaxInputGapSeconds = 240;
+        public int ClientMaxInputGapSeconds = 180;
         public bool ClientRestoreMinimized = true;
+        public bool ClientBackgroundInjection = true;
         public bool DebugLog;
 
         public string Path { get; private set; }
@@ -107,6 +108,9 @@ namespace CaffeineForWindowsApp
                         break;
                     case "clientrestoreminimized":
                         cfg.ClientRestoreMinimized = ParseBool(value, cfg.ClientRestoreMinimized);
+                        break;
+                    case "clientbackgroundinjection":
+                        cfg.ClientBackgroundInjection = ParseBool(value, cfg.ClientBackgroundInjection);
                         break;
                     case "debuglog":
                         cfg.DebugLog = ParseBool(value, cfg.DebugLog);
@@ -196,6 +200,10 @@ namespace CaffeineForWindowsApp
             sb.AppendLine("# minimize it again. 1 or 0.");
             sb.AppendLine("ClientRestoreMinimized=" + (ClientRestoreMinimized ? "1" : "0"));
             sb.AppendLine();
+            sb.AppendLine("# Inject the key into the session's RDP input window without activating it,");
+            sb.AppendLine("# every tick. 0 falls back to the visible activation dance. 1 or 0.");
+            sb.AppendLine("ClientBackgroundInjection=" + (ClientBackgroundInjection ? "1" : "0"));
+            sb.AppendLine();
             sb.AppendLine("# Verbose per-tick logging. 1 or 0.");
             sb.AppendLine("DebugLog=" + (DebugLog ? "1" : "0"));
 
@@ -213,10 +221,10 @@ namespace CaffeineForWindowsApp
         {
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "KeyValue={0} Interval={1}s Mode={2} SkipWhenActive={3}s KeepDisplayAwake={4} ClientFallback={5} ClientFallbackIdle={6}s Gap={7}s RestoreMin={8}",
+                "KeyValue={0} Interval={1}s Mode={2} SkipWhenActive={3}s KeepDisplayAwake={4} ClientFallback={5} ClientFallbackIdle={6}s Gap={7}s RestoreMin={8} BgInj={9}",
                 KeyValue, TimerIntervalSeconds, Mode, SkipWhenActiveSeconds,
                 KeepDisplayAwake ? 1 : 0, ClientFallbackToSendInput ? 1 : 0, ClientFallbackIdleSeconds,
-                ClientMaxInputGapSeconds, ClientRestoreMinimized ? 1 : 0);
+                ClientMaxInputGapSeconds, ClientRestoreMinimized ? 1 : 0, ClientBackgroundInjection ? 1 : 0);
         }
 
         private static int ParseInt(string value, int fallback)

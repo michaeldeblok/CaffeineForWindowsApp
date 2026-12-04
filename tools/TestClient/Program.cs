@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace TestClient
@@ -9,7 +10,7 @@ namespace TestClient
     /// titled "Windows App", and records every key message it receives so the keepalive's
     /// client path can be tested on a machine without AVD.
     ///
-    /// msrdc.exe <log path> [seconds]
+    /// msrdc.exe <log path> [seconds] [minimize-after-seconds]
     /// </summary>
     internal static class Program
     {
@@ -60,6 +61,77 @@ namespace TestClient
         }
     }
 
+    /// <summary>
+    /// The RDP ActiveX host child the real client exposes as TscShellAxHostClass.
+    /// The keepalive targets it for background injection, so the stand-in carries
+    /// one too, with the same class name and the same key logging.
+    /// </summary>
+    internal static class AxHostWindow
+    {
+        private const uint WM_KEYDOWN = 0x0100;
+        private const uint WM_KEYUP = 0x0101;
+        private const int WS_CHILD = 0x40000000;
+        private const int WS_VISIBLE = 0x10000000;
+
+        private static string _logPath;
+        private static AxHostDelegate _wndProc;
+
+        private delegate IntPtr AxHostDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WNDCLASS
+        {
+            public int style;
+            public AxHostDelegate lpfnWndProc;
+            public int cbClsExtra;
+            public int cbWndExtra;
+            public IntPtr hInstance;
+            public IntPtr hIcon;
+            public IntPtr hCursor;
+            public IntPtr hbrBackground;
+            public string lpszMenuName;
+            public string lpszClassName;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern ushort RegisterClass(ref WNDCLASS lpWndClass);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateWindowEx(int dwExStyle, string lpClassName, string lpWindowName,
+            int dwStyle, int x, int y, int nWidth, int nHeight, IntPtr hWndParent, IntPtr hMenu,
+            IntPtr hInstance, IntPtr lpParam);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        private static IntPtr LogKeys(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+        {
+            if (msg == WM_KEYDOWN || msg == WM_KEYUP)
+            {
+                File.AppendAllText(
+                    _logPath,
+                    (msg == WM_KEYDOWN ? "KEYDOWN" : "KEYUP") + " vk=" + wParam.ToInt32() +
+                    " lParam=0x" + lParam.ToInt64().ToString("X8") + "\r\n");
+            }
+
+            return DefWindowProc(hWnd, msg, wParam, lParam);
+        }
+
+        public static void Create(IntPtr parent, string logPath)
+        {
+            _logPath = logPath;
+            _wndProc = LogKeys;
+            var wc = new WNDCLASS();
+            wc.lpfnWndProc = _wndProc;
+            wc.hInstance = Marshal.GetHINSTANCE(typeof(Program).Module);
+            wc.hbrBackground = IntPtr.Zero;
+            wc.lpszClassName = "TscShellAxHostClass";
+            RegisterClass(ref wc);
+            CreateWindowEx(0, "TscShellAxHostClass", "", WS_CHILD | WS_VISIBLE,
+                10, 10, 880, 580, parent, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+        }
+    }
+
     internal sealed class ProbeForm : Form
     {
         private readonly string _logPath;
@@ -72,6 +144,7 @@ namespace TestClient
             Height = 600;
             StartPosition = FormStartPosition.CenterScreen;
             File.WriteAllText(_logPath, "ready pid=" + System.Diagnostics.Process.GetCurrentProcess().Id + "\r\n");
+            AxHostWindow.Create(Handle, logPath);
         }
 
         public void LogState(string state)

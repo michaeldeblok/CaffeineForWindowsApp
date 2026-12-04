@@ -33,6 +33,8 @@ namespace CaffeineForWindowsApp
     /// </summary>
     internal static class ClientKeeper
     {
+        internal const string AxHostClass = "TscShellAxHostClass";
+
         private static readonly HashSet<string> ClientProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "msrdc",
@@ -202,18 +204,26 @@ namespace CaffeineForWindowsApp
         /// <summary>
         /// Background injection: attaches the input queues of this thread, the
         /// foreground thread and the session's thread, then moves keyboard focus
-        /// onto the session window without activating it and sends the key. The
-        /// client forwards the key exactly as it forwards a typed one, and no
-        /// window comes to the front, flashes in the taskbar, or gets restored
-        /// afterwards. Returns false with win32Error -3 when focus will not
+        /// onto the session's RDP input window without activating it and sends
+        /// the key. The client forwards the key exactly as it forwards a typed
+        /// one, and no window comes to the front, flashes in the taskbar, or
+        /// gets restored afterwards.
+        /// The RDP ActiveX host child is the input surface that translates
+        /// keyboard input into session input. The thread's remembered focus
+        /// window can sit in the client's XAML shell instead, which eats the
+        /// key, so the ax host goes first and viaAxHost reports whether the key
+        /// landed there. Returns false with win32Error -3 when focus will not
         /// move, so the caller can fall back to the activation dance.
         /// </summary>
-        public static bool SendKeyInBackground(RemoteWindow window, ushort virtualKey, out int win32Error)
+        public static bool SendKeyInBackground(RemoteWindow window, IntPtr axHostChild, ushort virtualKey, out int win32Error, out bool viaAxHost)
         {
             win32Error = 0;
+            viaAxHost = false;
             if (NativeMethods.GetForegroundWindow() == window.TopHandle)
             {
-                return SessionKeeper.SendKey(virtualKey, out win32Error);
+                bool direct = SessionKeeper.SendKey(virtualKey, out win32Error);
+                viaAxHost = direct;
+                return direct;
             }
 
             IntPtr topLevel = window.TopHandle;
@@ -236,15 +246,19 @@ namespace CaffeineForWindowsApp
 
             try
             {
-                // The window that holds focus when the session is in use. Focusing
-                // the session's own focus window makes the client forward the key
-                // the same way it forwards a typed one.
-                var info = new NativeMethods.GUITHREADINFO();
-                info.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(NativeMethods.GUITHREADINFO));
-                IntPtr focusWindow = topLevel;
-                if (NativeMethods.GetGUIThreadInfo(targetThread, ref info) && info.hwndFocus != IntPtr.Zero)
+                IntPtr focusWindow = axHostChild;
+                if (focusWindow == IntPtr.Zero)
                 {
-                    focusWindow = info.hwndFocus;
+                    var info = new NativeMethods.GUITHREADINFO();
+                    info.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(NativeMethods.GUITHREADINFO));
+                    if (NativeMethods.GetGUIThreadInfo(targetThread, ref info) && info.hwndFocus != IntPtr.Zero)
+                    {
+                        focusWindow = info.hwndFocus;
+                    }
+                    else
+                    {
+                        focusWindow = topLevel;
+                    }
                 }
 
                 IntPtr previousFocus = NativeMethods.GetFocus();
@@ -267,6 +281,7 @@ namespace CaffeineForWindowsApp
                     NativeMethods.SetFocus(previousFocus);
                 }
 
+                viaAxHost = sent && focusWindow == axHostChild;
                 return sent;
             }
             finally

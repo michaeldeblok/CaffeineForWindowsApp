@@ -113,7 +113,11 @@ namespace CaffeineForWindowsApp
 
                 if (window.IsMinimized)
                 {
-                    minimizedCount++;
+                    // Count minimized sessions, not their off-screen children.
+                    if (window.IsTopLevel)
+                    {
+                        minimizedCount++;
+                    }
                 }
 
                 if (ClientKeeper.PostKey(window.Handle, (ushort)cfg.KeyValue))
@@ -129,15 +133,21 @@ namespace CaffeineForWindowsApp
                 minimizedCount > 0 ? ", " + minimizedCount + " minimized" : string.Empty,
                 sawShellContainer ? ", shell container present" : ", no shell container"));
 
-            // Second path for clients that ignore posted keys. Every non-minimized
-            // window gets real input on every tick: the window in front needs no focus
-            // change, the others take a brief dance that the idle gate keeps away from an
-            // active desktop. Visiting one window per tick diluted the cadence to
-            // interval x window count and let short lock policies fire (the 1.2.0
-            // regression).
+            // Second path for clients that ignore posted keys. Background
+            // injection lands the key in the session's RDP input window without
+            // activating anything, so it runs on every tick. The activation
+            // dance stays behind the idle and gap gates: it is visible, and a
+            // lock policy can beat a held dance. Dialogs the client opens
+            // (#32770) are neither fed nor restored.
             bool sentInput = false;
-            var sendTargets = windows.FindAll(delegate(RemoteWindow w) { return w.IsTopLevel && !w.IsMinimized; });
-            var restoreTargets = windows.FindAll(delegate(RemoteWindow w) { return w.IsTopLevel && w.IsMinimized; });
+            var sendTargets = windows.FindAll(delegate(RemoteWindow w)
+            {
+                return w.IsTopLevel && !w.IsMinimized && w.ClassName != "#32770";
+            });
+            var restoreTargets = windows.FindAll(delegate(RemoteWindow w)
+            {
+                return w.IsTopLevel && w.IsMinimized && w.ClassName != "#32770";
+            });
 
             if (!cfg.ClientFallbackToSendInput)
             {
@@ -158,22 +168,53 @@ namespace CaffeineForWindowsApp
                 var fed = new List<string>();
                 int gapFed = 0;
                 int danced = 0;
+                int axFed = 0;
+                int viaFocusWindow = 0;
                 foreach (RemoteWindow target in sendTargets)
                 {
                     bool alreadyFocused = foreground == target.TopHandle;
                     bool gap = GapExceeded(target.TopHandle.ToInt64(), now, cfg.ClientMaxInputGapSeconds);
-                    if (!alreadyFocused && !idleEnough && !gap)
+
+                    // The session's RDP input surface: the child window the
+                    // client translates keyboard input into session input with.
+                    // A key focused anywhere else in the client's window tree
+                    // can be eaten by the XAML shell, so only an ax-host
+                    // delivery counts as real input and resets the gap clock.
+                    RemoteWindow axChild = windows.Find(delegate(RemoteWindow w)
                     {
-                        continue;
+                        return w.TopHandle == target.TopHandle && w.ClassName == ClientKeeper.AxHostClass;
+                    });
+
+                    int error = 0;
+                    bool sent = false;
+                    bool realInput = false;
+
+                    if (cfg.ClientBackgroundInjection)
+                    {
+                        bool viaAxHost;
+                        sent = ClientKeeper.SendKeyInBackground(
+                            target,
+                            axChild == null ? IntPtr.Zero : axChild.Handle,
+                            (ushort)cfg.KeyValue,
+                            out error,
+                            out viaAxHost);
+                        if (sent && viaAxHost)
+                        {
+                            realInput = true;
+                            axFed++;
+                        }
+                        else if (sent)
+                        {
+                            viaFocusWindow++;
+                        }
                     }
 
-                    int error;
-                    bool sent = ClientKeeper.SendKeyInBackground(target, (ushort)cfg.KeyValue, out error);
-                    if (!sent && error == -3)
+                    if (!sent && (alreadyFocused || idleEnough || gap))
                     {
                         sent = ClientKeeper.FocusAndSendKey(target.TopHandle, (ushort)cfg.KeyValue, out error);
                         if (sent)
                         {
+                            realInput = true;
                             danced++;
                         }
                     }
@@ -181,11 +222,15 @@ namespace CaffeineForWindowsApp
                     if (sent)
                     {
                         sentInput = true;
-                        MarkFed(target.TopHandle.ToInt64(), now);
                         fed.Add("\"" + ShortTitle(target.Title) + "\"");
                         if (gap && !alreadyFocused)
                         {
                             gapFed++;
+                        }
+
+                        if (realInput)
+                        {
+                            MarkFed(target.TopHandle.ToInt64(), now);
                         }
                     }
                     else
@@ -199,9 +244,14 @@ namespace CaffeineForWindowsApp
                 if (fed.Count > 0)
                 {
                     string gapNote = gapFed > 0 ? " (" + gapFed + " gap-fed)" : string.Empty;
+                    string pathNote = axFed > 0 || viaFocusWindow > 0 || danced > 0
+                        ? " [" + axFed + " ax-host"
+                          + (viaFocusWindow > 0 ? ", " + viaFocusWindow + " focus-window" : string.Empty)
+                          + (danced > 0 ? ", " + danced + " dance" : string.Empty)
+                          + "]"
+                        : string.Empty;
                     detail.Add("SendInput delivered to " + fed.Count + "/" + sendTargets.Count + " window(s): "
-                               + string.Join(", ", fed.ToArray()) + gapNote
-                               + (danced > 0 ? "; activation dance at " + danced + " window(s)" : string.Empty));
+                               + string.Join(", ", fed.ToArray()) + gapNote + pathNote);
                 }
                 else if (sendTargets.Count == 0)
                 {
@@ -211,7 +261,7 @@ namespace CaffeineForWindowsApp
                 {
                     detail.Add(string.Format(
                         CultureInfo.InvariantCulture,
-                        "SendInput held, desktop active {0}s ago, background windows feed on the {1}s gap",
+                        "background injection failed everywhere, dance held while the desktop was active {0}s ago; the {1}s gap forces the dance",
                         idle, cfg.ClientMaxInputGapSeconds));
                 }
 

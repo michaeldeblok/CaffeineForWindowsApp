@@ -110,16 +110,28 @@ namespace CaffeineForWindowsApp
                         ? "  [ok]   PostMessage accepted by " + posted + " of " + windows.Count + " window(s)"
                         : "  [warn] PostMessage refused by every window, SendInput fallback is the only path");
 
-                    RemoteWindow probe = windows.Find(delegate(RemoteWindow w) { return w.IsTopLevel && !w.IsMinimized; });
+                    RemoteWindow probe = windows.Find(delegate(RemoteWindow w) { return w.IsTopLevel && !w.IsMinimized && w.ClassName != "#32770"; });
                     if (probe != null)
                     {
+                        RemoteWindow axChild = windows.Find(delegate(RemoteWindow w)
+                        {
+                            return w.TopHandle == probe.TopHandle && w.ClassName == ClientKeeper.AxHostClass;
+                        });
                         int focusError;
-                        bool ok = ClientKeeper.SendKeyInBackground(probe, (ushort)cfg.KeyValue, out focusError);
-                        sb.AppendLine(ok
-                            ? "  [ok]   background probe: key delivered without an activation"
-                            : (focusError == -3
-                                ? "  [warn] background probe: focus would not move, the activation dance remains"
-                                : "  [warn] background probe failed, error " + focusError));
+                        bool viaAxHost;
+                        bool ok = ClientKeeper.SendKeyInBackground(
+                            probe,
+                            axChild == null ? IntPtr.Zero : axChild.Handle,
+                            (ushort)cfg.KeyValue,
+                            out focusError,
+                            out viaAxHost);
+                        sb.AppendLine(ok && viaAxHost
+                            ? "  [ok]   background probe: key delivered into the RDP input window, no activation"
+                            : (ok
+                                ? "  [warn] background probe: key delivered to the focus window, no RDP input child found"
+                                : (focusError == -3
+                                    ? "  [warn] background probe: focus would not move, the activation dance remains"
+                                    : "  [warn] background probe failed, error " + focusError)));
                     }
                     else
                     {
@@ -203,7 +215,7 @@ namespace CaffeineForWindowsApp
                     top++;
                 }
 
-                if (window.IsMinimized)
+                if (window.IsMinimized && window.IsTopLevel)
                 {
                     minimized++;
                 }

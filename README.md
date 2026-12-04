@@ -17,7 +17,7 @@ The session host decides when a session is idle, and it measures from the last i
 Two delivery paths run on each tick, in this order.
 
 1. `PostMessage(WM_KEYDOWN)` and `WM_KEYUP` with F15 to every window of the Windows App process, child windows included. The RDP ActiveX (`rdclientax.dll`) lives inside that window tree, and the container class varies between builds, so discovery is process-based. Posted messages need no focus, which means this path works while the session window is minimized and while the local desktop is locked.
-2. `SendInput` with keyboard focus moved onto the session window, for clients whose window procedure ignores posted keys. The input queues are attached and the focus moves without an activation, so the window stays where it is and the previous focus returns within milliseconds. The activation dance remains as a fallback and for minimized windows. The idle gate keeps injections away from an active desktop, and `ClientMaxInputGapSeconds` overrides the gate once a window has gone too long without real input.
+2. `SendInput` with keyboard focus moved onto the session's RDP input window (the `TscShellAxHostClass` child), for clients whose window procedure ignores posted keys. The input queues are attached and the focus moves without an activation, so the window stays where it is and the previous focus returns within milliseconds. Only a delivery into the RDP input window counts as real input; a key focused elsewhere in the client's window tree can be eaten by its XAML shell. The activation dance remains as a fallback and for minimized windows, behind the idle and gap gates.
 
 The log records which path delivered and how many windows accepted the message.
 
@@ -25,7 +25,9 @@ The log records which path delivered and how many windows accepted the message.
 
 Every session window gets a posted key on every tick, minimized or not. A minimized window reports a bogus off-screen rectangle to `GetWindowRect`, so builds before 1.2.0 silently dropped minimized sessions from the list; 1.2.0 keeps them.
 
-The SendInput path reaches every non-minimized window on every tick. Each background window takes a keyboard focus change that lasts milliseconds and activates nothing: no window comes to the front, nothing flashes in the taskbar. The idle gate keeps injections away from an active desktop, and `ClientMaxInputGapSeconds` (default 240) forces real input to a window once it has gone that long without any, gate or no gate. A host with a five-minute disconnect time survives the defaults: a 240-second worst-case gap beats a 300-second policy.
+The SendInput path reaches every non-minimized window on every tick, focused on its RDP input child. Each background window takes a keyboard focus change that lasts milliseconds and activates nothing: no window comes to the front, nothing flashes in the taskbar. `ClientBackgroundInjection=0` switches to the visible activation dance, which the idle gate keeps away from an active desktop.
+
+`ClientMaxInputGapSeconds` (default 180) caps how long a window goes without real input when background injection is off or fails. A host with a five-minute disconnect time survives the defaults: a 180-second gap plus a 120-second tick lands the fallback dance inside 300 seconds.
 
 A minimized window cannot take a focus change. `ClientRestoreMinimized` (default 1) restores one briefly when its gap runs out, sends the key, and minimizes it again.
 
@@ -42,8 +44,8 @@ Sessions that share one window as tabs receive input only in the active tab. `--
 Per-user, no admin, on the desktop that runs Windows App:
 
 ```powershell
-Expand-Archive .\CaffeineForWindowsApp-1.4.0.zip -DestinationPath .
-cd CaffeineForWindowsApp-1.4.0
+Expand-Archive .\CaffeineForWindowsApp-1.5.0.zip -DestinationPath .
+cd CaffeineForWindowsApp-1.5.0
 .\install.ps1
 ```
 
@@ -68,8 +70,9 @@ Remove it with `.\install.ps1 -Uninstall`. Add `-Machine` when you installed tha
 - `Mode` default `auto`. `client` forces the outside path. `session` is for the case where you can install inside a Cloud PC after all, and `auto` picks session only when the process runs in an RDP session.
 - `ClientFallbackToSendInput` default `1`. Enables the second delivery path.
 - `ClientFallbackIdleSeconds` default `60`. Local idle time required before the SendInput path may take focus. `0` takes focus on every tick.
-- `ClientMaxInputGapSeconds` default `240`. A background session window goes at most this long without real input, even while you type. `0` turns the cap off.
+- `ClientMaxInputGapSeconds` default `180`. A background session window goes at most this long without real input when background injection is off or fails. `0` turns the cap off.
 - `ClientRestoreMinimized` default `1`. Restore a minimized session window briefly when its gap runs out, then minimize it again.
+- `ClientBackgroundInjection` default `1`. Inject the key into the session's RDP input window without activating it, every tick. `0` uses the visible activation dance instead.
 - `SkipWhenActiveSeconds` default `0`. Set 60 to skip a tick while you have been typing on the local desktop.
 - `DebugLog` default `0`.
 
