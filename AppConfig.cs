@@ -21,12 +21,14 @@ namespace CaffeineForWindowsApp
         public string Mode = DefaultMode;
         public int SkipWhenActiveSeconds;
         public bool KeepDisplayAwake = true;
+        public bool ClientLegacyFocusFallback;
         public bool ClientFallbackToSendInput = true;
         public int ClientFallbackIdleSeconds = 60;
         public int ClientMaxInputGapSeconds = 180;
         public bool ClientRestoreMinimized = true;
         public bool ClientBackgroundInjection = true;
         public bool DebugLog;
+        public bool LegacyFocusConfigIgnored { get; private set; }
 
         public string Path { get; private set; }
 
@@ -97,8 +99,15 @@ namespace CaffeineForWindowsApp
                     case "keepdisplayawake":
                         cfg.KeepDisplayAwake = ParseBool(value, cfg.KeepDisplayAwake);
                         break;
+                    case "clientlegacyfocusfallback":
+                        cfg.ClientLegacyFocusFallback = ParseBool(value, cfg.ClientLegacyFocusFallback);
+                        break;
                     case "clientfallbacktosendinput":
                         cfg.ClientFallbackToSendInput = ParseBool(value, cfg.ClientFallbackToSendInput);
+                        if (cfg.ClientFallbackToSendInput)
+                        {
+                            cfg.LegacyFocusConfigIgnored = true;
+                        }
                         break;
                     case "clientfallbackidleseconds":
                         cfg.ClientFallbackIdleSeconds = ParseInt(value, cfg.ClientFallbackIdleSeconds);
@@ -116,6 +125,11 @@ namespace CaffeineForWindowsApp
                         cfg.DebugLog = ParseBool(value, cfg.DebugLog);
                         break;
                 }
+            }
+
+            if (cfg.ClientLegacyFocusFallback)
+            {
+                cfg.LegacyFocusConfigIgnored = false;
             }
 
             cfg.Normalize();
@@ -182,28 +196,12 @@ namespace CaffeineForWindowsApp
             sb.AppendLine("# Keep the session display awake with SetThreadExecutionState. 1 or 0.");
             sb.AppendLine("KeepDisplayAwake=" + (KeepDisplayAwake ? "1" : "0"));
             sb.AppendLine();
-            sb.AppendLine("# Client mode only: fall back to SendInput (brief focus change) when posting the");
-            sb.AppendLine("# key to the Windows App window is not enough. 1 or 0.");
-            sb.AppendLine("ClientFallbackToSendInput=" + (ClientFallbackToSendInput ? "1" : "0"));
-            sb.AppendLine();
-            sb.AppendLine("# Seconds the local desktop must be idle before the SendInput fallback may take");
-            sb.AppendLine("# focus. 0 takes focus on every tick. The fallback never runs while the session");
-            sb.AppendLine("# window is minimized or already in front.");
-            sb.AppendLine("ClientFallbackIdleSeconds=" + ClientFallbackIdleSeconds.ToString(CultureInfo.InvariantCulture));
-            sb.AppendLine();
-            sb.AppendLine("# Seconds between real-input injections into a background session window,");
-            sb.AppendLine("# rounded up to the tick. Hosts with a short disconnect time need this");
-            sb.AppendLine("# below their policy. 0 silences background injection entirely,");
-            sb.AppendLine("# leaving posted keys only.");
-            sb.AppendLine("ClientMaxInputGapSeconds=" + ClientMaxInputGapSeconds.ToString(CultureInfo.InvariantCulture));
-            sb.AppendLine();
-            sb.AppendLine("# Restore a minimized session window briefly when its gap runs out, then");
-            sb.AppendLine("# minimize it again. 1 or 0.");
-            sb.AppendLine("ClientRestoreMinimized=" + (ClientRestoreMinimized ? "1" : "0"));
-            sb.AppendLine();
-            sb.AppendLine("# Inject the key into the session's input window without activating it,");
-            sb.AppendLine("# once per gap period. 0 falls back to the visible activation dance. 1 or 0.");
-            sb.AppendLine("ClientBackgroundInjection=" + (ClientBackgroundInjection ? "1" : "0"));
+            sb.AppendLine("# Client mode (v1.8+) resumes the RDP input manager silently via WM_SETFOCUS,");
+            sb.AppendLine("# posts the key directly to IHWindowClass, and flushes/suspends via WM_KILLFOCUS.");
+            sb.AppendLine("# No focus change, no taskbar flash, no beep, and minimized windows stay minimized.");
+            sb.AppendLine("# Set ClientLegacyFocusFallback=1 only to re-enable the legacy v1.7 focus-based");
+            sb.AppendLine("# SendInput / restore fallback for unsupported clients without IHWindowClass.");
+            sb.AppendLine("ClientLegacyFocusFallback=" + (ClientLegacyFocusFallback ? "1" : "0"));
             sb.AppendLine();
             sb.AppendLine("# Verbose per-tick logging. 1 or 0.");
             sb.AppendLine("DebugLog=" + (DebugLog ? "1" : "0"));
@@ -220,12 +218,21 @@ namespace CaffeineForWindowsApp
 
         public string Describe()
         {
+            if (ClientLegacyFocusFallback)
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "KeyValue={0} Interval={1}s Mode={2} SkipWhenActive={3}s KeepDisplayAwake={4} LegacyFocusFallback=1 ClientFallbackIdle={5}s Gap={6}s RestoreMin={7} BgInj={8}",
+                    KeyValue, TimerIntervalSeconds, Mode, SkipWhenActiveSeconds,
+                    KeepDisplayAwake ? 1 : 0, ClientFallbackIdleSeconds,
+                    ClientMaxInputGapSeconds, ClientRestoreMinimized ? 1 : 0, ClientBackgroundInjection ? 1 : 0);
+            }
+
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "KeyValue={0} Interval={1}s Mode={2} SkipWhenActive={3}s KeepDisplayAwake={4} ClientFallback={5} ClientFallbackIdle={6}s Gap={7}s RestoreMin={8} BgInj={9}",
+                "KeyValue={0} Interval={1}s Mode={2} SkipWhenActive={3}s KeepDisplayAwake={4} Delivery=silent-ihwindow LegacyFocusFallback=0",
                 KeyValue, TimerIntervalSeconds, Mode, SkipWhenActiveSeconds,
-                KeepDisplayAwake ? 1 : 0, ClientFallbackToSendInput ? 1 : 0, ClientFallbackIdleSeconds,
-                ClientMaxInputGapSeconds, ClientRestoreMinimized ? 1 : 0, ClientBackgroundInjection ? 1 : 0);
+                KeepDisplayAwake ? 1 : 0);
         }
 
         private static int ParseInt(string value, int fallback)

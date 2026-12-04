@@ -35,6 +35,10 @@ namespace CaffeineForWindowsApp
 
             Logger.Init(cfg.DebugLog);
             Logger.Info("start: mode=" + mode + " " + cfg.Describe() + " config=" + cfg.Path);
+            if (cfg.LegacyFocusConfigIgnored)
+            {
+                Logger.Info("legacy ClientFallbackToSendInput=1 ignored: v1.8+ uses silent IHWindowClass keepalive (set ClientLegacyFocusFallback=1 to re-enable)");
+            }
 
             _notify = new NotifyIcon();
             _notify.Icon = LoadIcon();

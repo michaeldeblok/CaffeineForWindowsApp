@@ -68,6 +68,8 @@ namespace TestClient
     /// </summary>
     internal static class AxHostWindow
     {
+        private const uint WM_SETFOCUS = 0x0007;
+        private const uint WM_KILLFOCUS = 0x0008;
         private const uint WM_KEYDOWN = 0x0100;
         private const uint WM_KEYUP = 0x0101;
         private const int WS_CHILD = 0x40000000;
@@ -106,7 +108,15 @@ namespace TestClient
 
         private static IntPtr LogKeys(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
         {
-            if (msg == WM_KEYDOWN || msg == WM_KEYUP)
+            if (msg == WM_SETFOCUS)
+            {
+                File.AppendAllText(_logPath, "SETFOCUS\r\n");
+            }
+            else if (msg == WM_KILLFOCUS)
+            {
+                File.AppendAllText(_logPath, "KILLFOCUS\r\n");
+            }
+            else if (msg == WM_KEYDOWN || msg == WM_KEYUP)
             {
                 File.AppendAllText(
                     _logPath,

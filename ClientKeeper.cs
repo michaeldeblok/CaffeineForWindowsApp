@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 
 namespace CaffeineForWindowsApp
 {
@@ -15,6 +16,7 @@ namespace CaffeineForWindowsApp
         public string ClassName = string.Empty;
         public string Title = string.Empty;
         public bool IsShellContainer;
+        public bool IsInputHost;
         public bool IsTopLevel;
         public bool IsMinimized;
         public bool IsVisible = true;
@@ -99,6 +101,11 @@ namespace CaffeineForWindowsApp
 
             found.Sort(delegate(RemoteWindow a, RemoteWindow b)
             {
+                if (a.IsInputHost != b.IsInputHost)
+                {
+                    return a.IsInputHost ? -1 : 1;
+                }
+
                 if (a.IsShellContainer != b.IsShellContainer)
                 {
                     return a.IsShellContainer ? -1 : 1;
@@ -121,6 +128,7 @@ namespace CaffeineForWindowsApp
 
             string className = GetClassName(hWnd);
             bool isShellContainer = string.Equals(className, "TscShellContainerClass", StringComparison.OrdinalIgnoreCase);
+            bool isInputHost = string.Equals(className, InputHostClass, StringComparison.OrdinalIgnoreCase);
             bool isTopLevel = topHandle == IntPtr.Zero;
             IntPtr top = isTopLevel ? hWnd : topHandle;
             bool iconic = NativeMethods.IsIconic(top);
@@ -128,8 +136,8 @@ namespace CaffeineForWindowsApp
 
             // A top-level session window must be visible. Children may be hidden: a
             // tabbed client keeps one RDP control per session and shows only the active
-            // one, and a posted key still reaches a hidden control.
-            if (!visible && (isTopLevel || !isShellContainer))
+            // one, and a posted key still reaches a hidden IHWindowClass or container.
+            if (!visible && (isTopLevel || (!isShellContainer && !isInputHost)))
             {
                 return false;
             }
@@ -144,13 +152,13 @@ namespace CaffeineForWindowsApp
                 {
                     int width = rect.Right - rect.Left;
                     int height = rect.Bottom - rect.Top;
-                    int minimum = isShellContainer ? 50 : 120;
+                    int minimum = (isShellContainer || isInputHost) ? 50 : 120;
                     if (width < minimum || height < minimum)
                     {
                         return false;
                     }
                 }
-                else if (!isShellContainer)
+                else if (!isShellContainer && !isInputHost)
                 {
                     return false;
                 }
@@ -186,6 +194,7 @@ namespace CaffeineForWindowsApp
                 ClassName = className,
                 Title = GetWindowText(top),
                 IsShellContainer = isShellContainer,
+                IsInputHost = isInputHost,
                 IsTopLevel = isTopLevel,
                 IsMinimized = iconic,
                 IsVisible = visible
@@ -193,15 +202,133 @@ namespace CaffeineForWindowsApp
             return true;
         }
 
-        public static bool PostKey(IntPtr hWnd, ushort virtualKey)
+        internal static uint GetScanCode(ushort virtualKey)
         {
             uint scan = NativeMethods.MapVirtualKey(virtualKey, NativeMethods.MAPVK_VK_TO_VSC);
-            long down = 0x00000001L | ((long)scan << 16);
-            long up = 0xC0000001L | ((long)scan << 16);
+            if (scan == 0 && virtualKey >= 0x7C && virtualKey <= 0x87)
+            {
+                // Standard AT/PS2 scan codes for F13..F24 (0x64..0x6F; F15 = 0x66).
+                // Some keyboard layouts return 0 from MapVirtualKey for F13-F24.
+                scan = (uint)(0x64 + (virtualKey - 0x7C));
+            }
 
-            bool okDown = NativeMethods.PostMessage(hWnd, NativeMethods.WM_KEYDOWN, (IntPtr)virtualKey, (IntPtr)down);
-            bool okUp = NativeMethods.PostMessage(hWnd, NativeMethods.WM_KEYUP, (IntPtr)virtualKey, (IntPtr)up);
+            return scan;
+        }
+
+        private static IntPtr BuildKeyLParam(uint scan, bool keyUp)
+        {
+            uint value = 0x00000001u | ((scan & 0xFFu) << 16);
+            if (keyUp)
+            {
+                value |= 0xC0000000u;
+            }
+
+            return IntPtr.Size == 4
+                ? (IntPtr)unchecked((int)value)
+                : (IntPtr)(long)value;
+        }
+
+        public static bool PostKey(IntPtr hWnd, ushort virtualKey)
+        {
+            uint scan = GetScanCode(virtualKey);
+            IntPtr down = BuildKeyLParam(scan, false);
+            IntPtr up = BuildKeyLParam(scan, true);
+
+            bool okDown = NativeMethods.PostMessage(hWnd, NativeMethods.WM_KEYDOWN, (IntPtr)virtualKey, down);
+            bool okUp = NativeMethods.PostMessage(hWnd, NativeMethods.WM_KEYUP, (IntPtr)virtualKey, up);
             return okDown && okUp;
+        }
+
+        /// <summary>
+        /// Silent keepalive for an RDP input window (IHWindowClass).
+        ///
+        /// Both rdclientax.dll (Windows App / msrdc.exe) and mstscax.dll (mstsc.exe)
+        /// suspend their internal input manager (CIM) on WM_KILLFOCUS unless
+        /// "Allow Background Input" is enabled in the registry. Posting WM_KEYDOWN
+        /// directly while CIM is suspended drops the key (no RDP input PDU is sent)
+        /// and triggers FlashWindow + MessageBeep.
+        ///
+        /// Posting WM_SETFOCUS directly to IHWindowClass resumes CIM inside the
+        /// window procedure without calling Win32 SetFocus, SetForegroundWindow, or
+        /// ShowWindow: no window activates, no focus moves, no minimized window
+        /// restores, and the client's foreground-gated hooks (keybd_event sync,
+        /// Raw Input, LL keyboard hook) see GetForegroundWindow() != topLevel and
+        /// do nothing. WM_KEYDOWN/WM_KEYUP then enqueue the key into the active CIM
+        /// batch, and WM_KILLFOCUS flushes that batch over the RDP wire before
+        /// suspending CIM back to its resting state.
+        ///
+        /// When the session window is already in front, CIM is already active, so
+        /// only WM_KEYDOWN/WM_KEYUP are posted.
+        /// </summary>
+        public static bool PostSilentKey(IntPtr inputHwnd, IntPtr topHandle, ushort virtualKey, bool isForeground)
+        {
+            uint scan = GetScanCode(virtualKey);
+            IntPtr down = BuildKeyLParam(scan, false);
+            IntPtr up = BuildKeyLParam(scan, true);
+
+            if (isForeground)
+            {
+                bool okDownFg = NativeMethods.PostMessage(inputHwnd, NativeMethods.WM_KEYDOWN, (IntPtr)virtualKey, down);
+                bool okUpFg = NativeMethods.PostMessage(inputHwnd, NativeMethods.WM_KEYUP, (IntPtr)virtualKey, up);
+                return okDownFg && okUpFg;
+            }
+
+            bool okFocus = NativeMethods.PostMessage(inputHwnd, NativeMethods.WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero);
+            bool okDown = NativeMethods.PostMessage(inputHwnd, NativeMethods.WM_KEYDOWN, (IntPtr)virtualKey, down);
+            bool okUp = NativeMethods.PostMessage(inputHwnd, NativeMethods.WM_KEYUP, (IntPtr)virtualKey, up);
+
+            // Re-check foreground right before WM_KILLFOCUS so we never disturb focus
+            // if the user clicked into this session during the microsecond above.
+            if (NativeMethods.GetForegroundWindow() != topHandle)
+            {
+                NativeMethods.PostMessage(inputHwnd, NativeMethods.WM_KILLFOCUS, IntPtr.Zero, IntPtr.Zero);
+            }
+
+            return okFocus && okDown && okUp;
+        }
+
+        /// <summary>
+        /// Reads a DWORD from HKCU/HKLM Software\Microsoft\Terminal Server Client
+        /// for diagnostics (e.g., "Allow Background Input" and
+        /// "RemoteDesktop_SuppressWhenMinimized"). Never writes to the registry.
+        /// </summary>
+        public static int? ReadRdpClientSetting(string valueName, out string source)
+        {
+            source = "not set";
+            const string subKey = @"Software\Microsoft\Terminal Server Client";
+            try
+            {
+                using (RegistryKey hkcu = Registry.CurrentUser.OpenSubKey(subKey, false))
+                {
+                    object val = hkcu == null ? null : hkcu.GetValue(valueName);
+                    if (val is int)
+                    {
+                        source = "HKCU";
+                        return (int)val;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            try
+            {
+                using (RegistryKey hklm = Registry.LocalMachine.OpenSubKey(subKey, false))
+                {
+                    object val = hklm == null ? null : hklm.GetValue(valueName);
+                    if (val is int)
+                    {
+                        source = "HKLM";
+                        return (int)val;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -566,11 +693,12 @@ namespace CaffeineForWindowsApp
         public static string Describe(RemoteWindow window)
         {
             return string.Format(
-                "{0} | {1} | class={2} | 0x{3:X}{4} | {5}{6}{7}",
+                "{0} | {1} | class={2} | 0x{3:X}{4}{5} | {6}{7}{8}",
                 window.Process,
                 window.IsTopLevel ? "top" : "child",
                 string.IsNullOrEmpty(window.ClassName) ? "(none)" : window.ClassName,
                 window.Handle.ToInt64(),
+                window.IsInputHost ? " | input host" : string.Empty,
                 window.IsShellContainer ? " | shell container" : string.Empty,
                 string.IsNullOrEmpty(window.Title) ? "(untitled)" : window.Title,
                 window.IsMinimized ? " [minimized]" : string.Empty,

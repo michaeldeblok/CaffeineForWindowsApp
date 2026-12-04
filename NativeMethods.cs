@@ -10,6 +10,8 @@ namespace CaffeineForWindowsApp
     internal static class NativeMethods
     {
         internal const int SM_REMOTESESSION = 0x1000;
+        internal const uint WM_SETFOCUS = 0x0007;
+        internal const uint WM_KILLFOCUS = 0x0008;
         internal const int WM_KEYDOWN = 0x0100;
         internal const int WM_KEYUP = 0x0101;
         internal const uint MAPVK_VK_TO_VSC = 0;

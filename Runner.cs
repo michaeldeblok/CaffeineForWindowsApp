@@ -98,47 +98,167 @@ namespace CaffeineForWindowsApp
             }
 
             var detail = new List<string>();
-
-            // Posted messages need no focus, survive a locked local desktop, and reach a
-            // minimized window. Always send them first, to every window.
-            int posted = 0;
-            int minimizedCount = 0;
-            bool sawShellContainer = false;
-            foreach (RemoteWindow window in windows)
+            var topSessions = windows.FindAll(delegate(RemoteWindow w)
             {
-                if (window.IsShellContainer)
+                return w.IsTopLevel && w.ClassName != "#32770";
+            });
+
+            if (topSessions.Count == 0)
+            {
+                return PokeResult.Skipped("no Windows App or Remote Desktop session window on this desktop");
+            }
+
+            IntPtr foreground = NativeMethods.GetForegroundWindow();
+            int silentSessions = 0;
+            int silentInputs = 0;
+            int frontCount = 0;
+            int bgCount = 0;
+            int minCount = 0;
+            int fallbackPosted = 0;
+            var pokedTitles = new List<string>();
+            var nonSessionTops = new List<RemoteWindow>();
+            var failedTops = new List<RemoteWindow>();
+
+            foreach (RemoteWindow top in topSessions)
+            {
+                var ihChildren = windows.FindAll(delegate(RemoteWindow w)
                 {
-                    sawShellContainer = true;
+                    return w.TopHandle == top.Handle && w.IsInputHost;
+                });
+
+                if (ihChildren.Count > 0)
+                {
+                    bool topInFront = foreground == top.Handle && !top.IsMinimized;
+                    int okHere = 0;
+                    foreach (RemoteWindow ih in ihChildren)
+                    {
+                        bool ihForeground = topInFront && ih.IsVisible;
+                        if (ClientKeeper.PostSilentKey(ih.Handle, top.Handle, (ushort)cfg.KeyValue, ihForeground))
+                        {
+                            okHere++;
+                            silentInputs++;
+                        }
+                    }
+
+                    if (okHere > 0)
+                    {
+                        silentSessions++;
+                        if (top.IsMinimized)
+                        {
+                            minCount++;
+                        }
+                        else if (topInFront)
+                        {
+                            frontCount++;
+                        }
+                        else
+                        {
+                            bgCount++;
+                        }
+
+                        pokedTitles.Add("\"" + ShortTitle(top.Title) + "\"");
+                    }
+                    else
+                    {
+                        failedTops.Add(top);
+                    }
+
+                    continue;
                 }
 
-                if (window.IsMinimized)
+                // No IHWindowClass child under this top-level window. Check for a
+                // container/ActiveX host child (e.g. an older or custom RDP shell).
+                RemoteWindow containerTarget = windows.Find(delegate(RemoteWindow w)
                 {
-                    // Count minimized sessions, not their off-screen children.
-                    if (window.IsTopLevel)
+                    return w.TopHandle == top.Handle
+                           && (w.IsShellContainer || string.Equals(w.ClassName, ClientKeeper.AxHostClass, StringComparison.OrdinalIgnoreCase));
+                });
+
+                if (containerTarget != null)
+                {
+                    if (ClientKeeper.PostKey(containerTarget.Handle, (ushort)cfg.KeyValue))
                     {
-                        minimizedCount++;
+                        fallbackPosted++;
+                        pokedTitles.Add("\"" + ShortTitle(top.Title) + "\"");
+                    }
+                    else
+                    {
+                        failedTops.Add(top);
                     }
                 }
-
-                if (ClientKeeper.PostKey(window.Handle, (ushort)cfg.KeyValue))
+                else
                 {
-                    posted++;
+                    // Typically the Windows App hub/launcher window with no active
+                    // RDP session inside. Keep track of it in case no real sessions exist.
+                    nonSessionTops.Add(top);
                 }
             }
 
-            detail.Add(string.Format(
-                CultureInfo.InvariantCulture,
-                "posted to {0}/{1} window(s){2}{3}",
-                posted, windows.Count,
-                minimizedCount > 0 ? ", " + minimizedCount + " minimized" : string.Empty,
-                sawShellContainer ? ", shell container present" : ", no shell container"));
+            int totalDelivered = silentInputs + fallbackPosted;
 
-            // Second path for clients that ignore posted keys. Background
-            // injection lands the key in the session's RDP input window without
-            // activating anything, so it runs on every tick. The activation
-            // dance stays behind the idle and gap gates: it is visible, and a
-            // lock policy can beat a held dance. Dialogs the client opens
-            // (#32770) are neither fed nor restored.
+            if (silentSessions > 0)
+            {
+                var stateParts = new List<string>();
+                if (frontCount > 0) { stateParts.Add(frontCount + " front"); }
+                if (bgCount > 0) { stateParts.Add(bgCount + " background"); }
+                if (minCount > 0) { stateParts.Add(minCount + " minimized"); }
+
+                string inputNote = silentInputs != silentSessions
+                    ? " (" + silentInputs + " input hosts)"
+                    : string.Empty;
+                string states = stateParts.Count > 0 ? " [" + string.Join(", ", stateParts.ToArray()) + "]" : string.Empty;
+
+                detail.Add(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "silent keepalive to {0}/{1} session(s){2}{3}: {4}",
+                    silentSessions,
+                    silentSessions + failedTops.Count,
+                    inputNote,
+                    states,
+                    string.Join(", ", pokedTitles.ToArray())));
+            }
+
+            if (fallbackPosted > 0)
+            {
+                detail.Add(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "posted to {0} container window(s) (no IHWindowClass)",
+                    fallbackPosted));
+            }
+
+            if (totalDelivered == 0 && nonSessionTops.Count > 0)
+            {
+                // No active RDP IHWindowClass or shell container was found. Only a
+                // client launcher/hub window (or an unrecognized future layout) is open.
+                return PokeResult.Skipped(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "no active RDP session input window (saw {0} client window(s) without IHWindowClass)",
+                    nonSessionTops.Count));
+            }
+
+            // Optional legacy focus-based SendInput fallback: disabled by default in v1.8+.
+            // Only runs when explicitly enabled via ClientLegacyFocusFallback=1.
+            bool sentInput = false;
+            if (cfg.ClientLegacyFocusFallback && cfg.ClientFallbackToSendInput)
+            {
+                sentInput = RunLegacyFocusFallback(cfg, windows, detail);
+            }
+
+            PruneFed(windows);
+            ClientKeeper.PruneLearnedWindows(windows);
+
+            if (totalDelivered == 0 && !sentInput)
+            {
+                return PokeResult.Failed(detail.Count > 0
+                    ? string.Join("; ", detail.ToArray())
+                    : "failed to deliver keepalive to any session window");
+            }
+
+            return PokeResult.Sent(string.Join("; ", detail.ToArray()), totalDelivered > 0 ? totalDelivered : 1);
+        }
+
+        private static bool RunLegacyFocusFallback(AppConfig cfg, List<RemoteWindow> windows, List<string> detail)
+        {
             bool sentInput = false;
             var sendTargets = windows.FindAll(delegate(RemoteWindow w)
             {
@@ -149,237 +269,192 @@ namespace CaffeineForWindowsApp
                 return w.IsTopLevel && w.IsMinimized && w.ClassName != "#32770";
             });
 
-            if (!cfg.ClientFallbackToSendInput)
+            IntPtr foreground = NativeMethods.GetForegroundWindow();
+            int idle = SessionKeeper.GetIdleSeconds();
+            bool idleEnough = idle < 0 || idle >= cfg.ClientFallbackIdleSeconds;
+            DateTime now = DateTime.UtcNow;
+
+            var fed = new List<string>();
+            int gapFed = 0;
+            int danced = 0;
+            int inputWindowFed = 0;
+            int frontFed = 0;
+            int viaFocusWindow = 0;
+            int pulledBack = 0;
+            bool anyAttempted = false;
+
+            bool anyGapDue = false;
+            foreach (RemoteWindow t in sendTargets)
             {
-                detail.Add("SendInput disabled in config");
+                if (GapExceeded(t.TopHandle.ToInt64(), now, cfg.ClientMaxInputGapSeconds))
+                {
+                    anyGapDue = true;
+                    break;
+                }
+            }
+
+            foreach (RemoteWindow target in sendTargets)
+            {
+                bool alreadyFocused = foreground == target.TopHandle;
+                bool gap = GapExceeded(target.TopHandle.ToInt64(), now, cfg.ClientMaxInputGapSeconds);
+
+                RemoteWindow axChild = windows.Find(delegate(RemoteWindow w)
+                {
+                    return w.TopHandle == target.TopHandle && w.ClassName == ClientKeeper.AxHostClass;
+                });
+
+                int error = 0;
+                bool sent = false;
+                bool realInput = false;
+                bool attempted = false;
+
+                if (alreadyFocused)
+                {
+                    if (SessionKeeper.SendKey((ushort)cfg.KeyValue, out error))
+                    {
+                        sent = true;
+                        realInput = true;
+                        frontFed++;
+                        ClientKeeper.LearnInputWindow(target.TopHandle);
+                    }
+                }
+                else if (cfg.ClientBackgroundInjection && (gap || anyGapDue))
+                {
+                    IntPtr learned = ClientKeeper.GetLearnedInputWindow(target.TopHandle);
+                    RemoteWindow ihChild = windows.Find(delegate(RemoteWindow w)
+                    {
+                        return w.TopHandle == target.TopHandle && w.ClassName == ClientKeeper.InputHostClass;
+                    });
+                    IntPtr preferred = learned != IntPtr.Zero
+                        ? learned
+                        : (ihChild == null ? IntPtr.Zero : ihChild.Handle);
+
+                    bool inputSurface;
+                    bool foregroundRestored;
+                    attempted = true;
+                    anyAttempted = true;
+                    sent = ClientKeeper.SendKeyInBackground(
+                        target,
+                        preferred,
+                        axChild == null ? IntPtr.Zero : axChild.Handle,
+                        (ushort)cfg.KeyValue,
+                        out error,
+                        out inputSurface,
+                        out foregroundRestored);
+                    if (foregroundRestored)
+                    {
+                        pulledBack++;
+                    }
+
+                    if (sent && inputSurface)
+                    {
+                        realInput = true;
+                        inputWindowFed++;
+                    }
+                    else if (sent)
+                    {
+                        viaFocusWindow++;
+                    }
+                }
+
+                if (!sent && !alreadyFocused && (idleEnough || gap))
+                {
+                    attempted = true;
+                    anyAttempted = true;
+                    sent = ClientKeeper.FocusAndSendKey(target.TopHandle, (ushort)cfg.KeyValue, out error);
+                    if (sent)
+                    {
+                        realInput = true;
+                        danced++;
+                        ClientKeeper.LearnInputWindow(target.TopHandle);
+                    }
+                }
+
+                if (sent)
+                {
+                    sentInput = true;
+                    fed.Add("\"" + ShortTitle(target.Title) + "\"");
+                    if (gap && !alreadyFocused)
+                    {
+                        gapFed++;
+                    }
+
+                    if (realInput)
+                    {
+                        MarkFed(target.TopHandle.ToInt64(), now);
+                    }
+                }
+                else if (attempted)
+                {
+                    detail.Add(error == -2
+                        ? "focus not taken at \"" + ShortTitle(target.Title) + "\", the client kept the foreground"
+                        : "SendInput failed at \"" + ShortTitle(target.Title) + "\", error " + error);
+                }
+            }
+
+            if (fed.Count > 0)
+            {
+                string gapNote = gapFed > 0 ? " (" + gapFed + " gap-fed)" : string.Empty;
+                string pathNote = frontFed > 0 || inputWindowFed > 0 || viaFocusWindow > 0 || danced > 0
+                    ? " [" + frontFed + " front"
+                      + (inputWindowFed > 0 ? ", " + inputWindowFed + " input-window" : string.Empty)
+                      + (viaFocusWindow > 0 ? ", " + viaFocusWindow + " focus-window" : string.Empty)
+                      + (danced > 0 ? ", " + danced + " dance" : string.Empty)
+                      + "]"
+                    : string.Empty;
+                detail.Add("legacy SendInput delivered to " + fed.Count + "/" + sendTargets.Count + " window(s): "
+                           + string.Join(", ", fed.ToArray()) + gapNote + pathNote
+                           + (pulledBack > 0 ? "; foreground pulled back at " + pulledBack + " window(s)" : string.Empty));
+            }
+            else if (sendTargets.Count == 0)
+            {
+                detail.Add("legacy SendInput skipped, every session window is minimized");
+            }
+            else if (anyAttempted)
+            {
+                detail.Add(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "legacy background injection failed everywhere, dance held while the desktop was active {0}s ago; the {1}s gap forces the dance",
+                    idle, cfg.ClientMaxInputGapSeconds));
             }
             else
             {
-                // The idle gate keeps focus changes away from an active desktop, but a
-                // background session whose host counts only real input still dies on a
-                // short disconnect time. ClientMaxInputGapSeconds overrides the gate once
-                // a window has gone that long without real input, from us or from the
-                // user working in it.
-                IntPtr foreground = NativeMethods.GetForegroundWindow();
-                int idle = SessionKeeper.GetIdleSeconds();
-                bool idleEnough = idle < 0 || idle >= cfg.ClientFallbackIdleSeconds;
-                DateTime now = DateTime.UtcNow;
+                detail.Add("legacy SendInput held, every session window fed inside the gap");
+            }
 
-                var fed = new List<string>();
-                int gapFed = 0;
-                int danced = 0;
-                int inputWindowFed = 0;
-                int frontFed = 0;
-                int viaFocusWindow = 0;
-                int pulledBack = 0;
-                bool anyAttempted = false;
-
-                // One burst per gap period: when any background window goes
-                // due, every background window is injected on the same tick,
-                // so the flash lands once per period instead of dribbling one
-                // window at a time across neighboring ticks.
-                bool anyGapDue = false;
-                foreach (RemoteWindow t in sendTargets)
+            if (cfg.ClientRestoreMinimized && cfg.ClientMaxInputGapSeconds > 0)
+            {
+                var restored = new List<string>();
+                foreach (RemoteWindow target in restoreTargets)
                 {
-                    if (GapExceeded(t.TopHandle.ToInt64(), now, cfg.ClientMaxInputGapSeconds))
+                    if (!GapExceeded(target.TopHandle.ToInt64(), now, cfg.ClientMaxInputGapSeconds))
                     {
-                        anyGapDue = true;
-                        break;
-                    }
-                }
-                foreach (RemoteWindow target in sendTargets)
-                {
-                    bool alreadyFocused = foreground == target.TopHandle;
-                    bool gap = GapExceeded(target.TopHandle.ToInt64(), now, cfg.ClientMaxInputGapSeconds);
-
-                    // The session's RDP input surface: the child window the
-                    // client translates keyboard input into session input with.
-                    // A key focused anywhere else in the client's window tree
-                    // can be eaten by the XAML shell, so only an ax-host
-                    // delivery counts as real input and resets the gap clock.
-                    RemoteWindow axChild = windows.Find(delegate(RemoteWindow w)
-                    {
-                        return w.TopHandle == target.TopHandle && w.ClassName == ClientKeeper.AxHostClass;
-                    });
-
-                    int error = 0;
-                    bool sent = false;
-                    bool realInput = false;
-                    bool attempted = false;
-
-                    if (alreadyFocused)
-                    {
-                        // The session in front takes a direct key. No window
-                        // changes focus, so no attach and no dance are needed.
-                        if (SessionKeeper.SendKey((ushort)cfg.KeyValue, out error))
-                        {
-                            sent = true;
-                            realInput = true;
-                            frontFed++;
-                            ClientKeeper.LearnInputWindow(target.TopHandle);
-                        }
-                    }
-                    else if (cfg.ClientBackgroundInjection && (gap || anyGapDue))
-                    {
-                        // One burst per gap period, not one injection per tick:
-                        // a background client reacts to a key with a taskbar
-                        // flash, and the host only needs input inside the
-                        // disconnect policy. The gap clock is the cadence, and
-                        // 0 silences background injection entirely.
-                        // Preferred focus target: the window the session itself
-                        // uses for typing when it is in front, then the input
-                        // host child. Either is a session input surface; the
-                        // ActiveX container is a further fallback, and the
-                        // remembered focus window can sit in the XAML shell.
-                        IntPtr learned = ClientKeeper.GetLearnedInputWindow(target.TopHandle);
-                        RemoteWindow ihChild = windows.Find(delegate(RemoteWindow w)
-                        {
-                            return w.TopHandle == target.TopHandle && w.ClassName == ClientKeeper.InputHostClass;
-                        });
-                        IntPtr preferred = learned != IntPtr.Zero
-                            ? learned
-                            : (ihChild == null ? IntPtr.Zero : ihChild.Handle);
-
-                        bool inputSurface;
-                        bool foregroundRestored;
-                        attempted = true;
-                        anyAttempted = true;
-                        sent = ClientKeeper.SendKeyInBackground(
-                            target,
-                            preferred,
-                            axChild == null ? IntPtr.Zero : axChild.Handle,
-                            (ushort)cfg.KeyValue,
-                            out error,
-                            out inputSurface,
-                            out foregroundRestored);
-                        if (foregroundRestored)
-                        {
-                            pulledBack++;
-                        }
-
-                        if (sent && inputSurface)
-                        {
-                            realInput = true;
-                            inputWindowFed++;
-                        }
-                        else if (sent)
-                        {
-                            viaFocusWindow++;
-                        }
+                        continue;
                     }
 
-                    if (!sent && !alreadyFocused && (idleEnough || gap))
-                    {
-                        attempted = true;
-                        anyAttempted = true;
-                        sent = ClientKeeper.FocusAndSendKey(target.TopHandle, (ushort)cfg.KeyValue, out error);
-                        if (sent)
-                        {
-                            realInput = true;
-                            danced++;
-                            // The activation just put the session's own input
-                            // window in focus: remember it so the next tick
-                            // can background-inject there without a dance.
-                            ClientKeeper.LearnInputWindow(target.TopHandle);
-                        }
-                    }
-
-                    if (sent)
+                    int error;
+                    if (ClientKeeper.RestoreAndSendKey(target.TopHandle, (ushort)cfg.KeyValue, out error))
                     {
                         sentInput = true;
-                        fed.Add("\"" + ShortTitle(target.Title) + "\"");
-                        if (gap && !alreadyFocused)
-                        {
-                            gapFed++;
-                        }
-
-                        if (realInput)
-                        {
-                            MarkFed(target.TopHandle.ToInt64(), now);
-                        }
+                        MarkFed(target.TopHandle.ToInt64(), now);
+                        restored.Add("\"" + ShortTitle(target.Title) + "\"");
+                        ClientKeeper.LearnInputWindow(target.TopHandle);
                     }
-                    else if (attempted)
+                    else
                     {
                         detail.Add(error == -2
-                            ? "focus not taken at \"" + ShortTitle(target.Title) + "\", the client kept the foreground"
-                            : "SendInput failed at \"" + ShortTitle(target.Title) + "\", error " + error);
+                            ? "focus not taken at minimized \"" + ShortTitle(target.Title) + "\", the client kept the foreground"
+                            : "SendInput failed at minimized \"" + ShortTitle(target.Title) + "\", error " + error);
                     }
                 }
 
-                if (fed.Count > 0)
+                if (restored.Count > 0)
                 {
-                    string gapNote = gapFed > 0 ? " (" + gapFed + " gap-fed)" : string.Empty;
-                    string pathNote = frontFed > 0 || inputWindowFed > 0 || viaFocusWindow > 0 || danced > 0
-                        ? " [" + frontFed + " front"
-                          + (inputWindowFed > 0 ? ", " + inputWindowFed + " input-window" : string.Empty)
-                          + (viaFocusWindow > 0 ? ", " + viaFocusWindow + " focus-window" : string.Empty)
-                          + (danced > 0 ? ", " + danced + " dance" : string.Empty)
-                          + "]"
-                        : string.Empty;
-                    detail.Add("SendInput delivered to " + fed.Count + "/" + sendTargets.Count + " window(s): "
-                               + string.Join(", ", fed.ToArray()) + gapNote + pathNote
-                               + (pulledBack > 0 ? "; foreground pulled back at " + pulledBack + " window(s)" : string.Empty));
-                }
-                else if (sendTargets.Count == 0)
-                {
-                    detail.Add("SendInput skipped, every session window is minimized");
-                }
-                else if (anyAttempted)
-                {
-                    detail.Add(string.Format(
-                        CultureInfo.InvariantCulture,
-                        "background injection failed everywhere, dance held while the desktop was active {0}s ago; the {1}s gap forces the dance",
-                        idle, cfg.ClientMaxInputGapSeconds));
-                }
-                else
-                {
-                    detail.Add("real input held, every session window fed inside the gap");
-                }
-
-                // A minimized window cannot take a focus change. Restore it, send, put
-                // it back, and only when its gap ran out.
-                if (cfg.ClientRestoreMinimized && cfg.ClientMaxInputGapSeconds > 0)
-                {
-                    var restored = new List<string>();
-                    foreach (RemoteWindow target in restoreTargets)
-                    {
-                        if (!GapExceeded(target.TopHandle.ToInt64(), now, cfg.ClientMaxInputGapSeconds))
-                        {
-                            continue;
-                        }
-
-                        int error;
-                        if (ClientKeeper.RestoreAndSendKey(target.TopHandle, (ushort)cfg.KeyValue, out error))
-                        {
-                            sentInput = true;
-                            MarkFed(target.TopHandle.ToInt64(), now);
-                            restored.Add("\"" + ShortTitle(target.Title) + "\"");
-                            ClientKeeper.LearnInputWindow(target.TopHandle);
-                        }
-                        else
-                        {
-                            detail.Add(error == -2
-                                ? "focus not taken at minimized \"" + ShortTitle(target.Title) + "\", the client kept the foreground"
-                                : "SendInput failed at minimized \"" + ShortTitle(target.Title) + "\", error " + error);
-                        }
-                    }
-
-                    if (restored.Count > 0)
-                    {
-                        detail.Add("restored " + restored.Count + " minimized window(s): " + string.Join(", ", restored.ToArray()));
-                    }
+                    detail.Add("restored " + restored.Count + " minimized window(s): " + string.Join(", ", restored.ToArray()));
                 }
             }
 
-            PruneFed(windows);
-            ClientKeeper.PruneLearnedWindows(windows);
-
-            if (posted == 0 && !sentInput)
-            {
-                return PokeResult.Failed(string.Join("; ", detail.ToArray()));
-            }
-
-            return PokeResult.Sent(string.Join("; ", detail.ToArray()), posted);
+            return sentInput;
         }
 
         // Last real input per top-level window handle. Drives ClientMaxInputGapSeconds:

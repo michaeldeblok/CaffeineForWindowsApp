@@ -14,29 +14,33 @@ The session host decides when a session is idle, and it measures from the last i
 
 ## How it works
 
-Two delivery paths run on each tick, in this order.
+Both the Windows App (`msrdc.exe` / `rdclientax.dll`) and classic Remote Desktop (`mstsc.exe` / `mstscax.dll`) host an `IHWindowClass` input child window backed by an internal RDP Input Manager (`CIM`). When a session window loses focus, `WM_KILLFOCUS` suspends `CIM` (unless `Allow Background Input` is enabled in the registry). Posting `WM_KEYDOWN` directly to a suspended `IHWindowClass` drops the key without sending an RDP input PDU and triggers `FlashWindow` + `MessageBeep`.
 
-1. `PostMessage(WM_KEYDOWN)` and `WM_KEYUP` with F15 to every window of the Windows App process, child windows included. The RDP ActiveX (`rdclientax.dll`) lives inside that window tree, and the container class varies between builds, so discovery is process-based. Posted messages need no focus, which means this path works while the session window is minimized and while the local desktop is locked.
-2. `SendInput` with keyboard focus moved onto the session's input window, for clients whose window procedure ignores posted keys. The tool learns which window holds focus while a session is in front or is fed through the dance, and background keys land on that same window, minus the activation: no window comes to the front, nothing flashes in the taskbar, and the previous focus returns within milliseconds. Candidates go best-first (learned window, `IHWindowClass`, `TscShellAxHostClass`, remembered focus window, top-level), and only a delivery onto a session input window counts as real input. The activation dance remains as a fallback and for minimized windows, behind the idle and gap gates.
+On every tick, Caffeine finds every session's `IHWindowClass` child (foreground, background, minimized, or tabbed) and posts a silent message sequence directly to that window:
 
-The log records which path delivered and how many windows accepted the message.
+1. If the session is already in front, it posts `WM_KEYDOWN` + `WM_KEYUP` for F15 (scancode `0x66`).
+2. If the session is in the background or minimized, it posts `WM_SETFOCUS` -> `WM_KEYDOWN` -> `WM_KEYUP` -> `WM_KILLFOCUS` directly to `IHWindowClass`.
+
+Because these are posted window messages rather than Win32 `SetFocus`, `SetForegroundWindow`, or `ShowWindow` calls:
+
+- No window activates or steals focus from what you are working on.
+- Minimized session windows stay minimized (no pop-up/minimize flash).
+- No taskbar button flashes and no system beep fires (`CIM` is active while `WM_KEYDOWN` is processed).
+- `WM_KILLFOCUS` calls `CIM->FlushInput()`, forcing the `TS_INPUT_PDU` / `FASTPATH_INPUT_PDU` out over the RDP wire immediately before suspending `CIM` again.
+- The client's foreground-gated hooks (`keybd_event` sync, Raw Input registration, low-level keyboard hook) verify `GetForegroundWindow()` and skip themselves when the session is in the background.
+
+The log records every session targeted on each tick along with its foreground, background, or minimized state.
 
 ## Multiple sessions
 
-Every session window gets a posted key on every tick, minimized or not. A minimized window reports a bogus off-screen rectangle to `GetWindowRect`, so builds before 1.2.0 silently dropped minimized sessions from the list; 1.2.0 keeps them.
+Every open session window (`msrdc.exe` and `mstsc.exe`) is kept alive simultaneously on every `TimerIntervalSeconds` tick (default `120`s — well inside a 5-minute idle policy; set `240` for a 4-minute cadence). Background and minimized sessions are handled identically without activating or restoring any window.
 
-The SendInput path reaches every non-minimized window, focused on its RDP input child, once per `ClientMaxInputGapSeconds` period - and all background windows on the same tick, one burst per period, because a background client reacts to a key with a taskbar flash and the host only needs input inside its disconnect policy. `ClientBackgroundInjection=0` switches to the visible activation dance, which the idle gate keeps away from an active desktop.
-
-`ClientMaxInputGapSeconds` (default 180) sets that burst cadence, rounded up to the tick: at a 120-second tick, 180 lands one burst about every four minutes. `0` silences background injection entirely, leaving posted keys only - quiet, but a host that ignores posted keys will then disconnect. A host with a five-minute disconnect time survives 180 plus one tick: 240 seconds, inside a 300-second policy. To stop all focus changes and sounds while testing whether a host survives on posted keys alone, set `ClientFallbackToSendInput=0`.
-
-A minimized window cannot take a focus change. `ClientRestoreMinimized` (default 1) restores one briefly when its gap runs out, sends the key, and minimizes it again.
-
-Sessions that share one window as tabs receive input only in the active tab. `--status` prints the window count: one top-level window with several sessions open means tabs, and opening each session in its own window fixes it.
+Sessions sharing one window as tabs with multiple `IHWindowClass` children are all targeted silently. If a client build only exposes one `IHWindowClass` for the active tab, `--status` notes it so you can open each session in its own window.
 
 ## Requirements
 
 - Windows 10 or 11 with .NET Framework 4.8.
-- The Windows App client open and connected. Minimized is fine. Closed is not: closing the client disconnects the session, and `MaxDisconnectionTime` applies from that moment.
+- The Windows App (or `mstsc.exe`) open and connected. Minimized is fine. Closed is not: closing the client disconnects the session, and `MaxDisconnectionTime` applies from that moment.
 - No administrator rights for a per-user install.
 
 ## Install
@@ -44,8 +48,8 @@ Sessions that share one window as tabs receive input only in the active tab. `--
 Per-user, no admin, on the desktop that runs Windows App:
 
 ```powershell
-Expand-Archive .\CaffeineForWindowsApp-1.7.1.zip -DestinationPath .
-cd CaffeineForWindowsApp-1.7.1
+Expand-Archive .\CaffeineForWindowsApp-1.8.0.zip -DestinationPath .
+cd CaffeineForWindowsApp-1.8.0
 .\install.ps1
 ```
 
@@ -66,17 +70,14 @@ Remove it with `.\install.ps1 -Uninstall`. Add `-Machine` when you installed tha
 `CaffeineForWindowsApp.ini` sits next to the exe. The app writes it with defaults on first run.
 
 - `KeyValue` default `126` (F15). Any Windows virtual-key code works. F15 is the safe pick because no mainstream app binds it.
-- `TimerIntervalSeconds` default `120`. Minimum 15.
+- `TimerIntervalSeconds` default `120`. Minimum `15`. Set below your host's shortest idle disconnect timeout (for a 5-minute policy, `120`–`240`).
 - `Mode` default `auto`. `client` forces the outside path. `session` is for the case where you can install inside a Cloud PC after all, and `auto` picks session only when the process runs in an RDP session.
-- `ClientFallbackToSendInput` default `1`. Enables the second delivery path.
-- `ClientFallbackIdleSeconds` default `60`. Local idle time required before the SendInput path may take focus. `0` takes focus on every tick.
-- `ClientMaxInputGapSeconds` default `180`. Seconds between real-input bursts into the background session windows, rounded up to the tick; it is also the worst-case time a window goes without real input. `0` silences background injection entirely, leaving posted keys only.
-- `ClientRestoreMinimized` default `1`. Restore a minimized session window briefly when its gap runs out, then minimize it again.
-- `ClientBackgroundInjection` default `1`. Inject the key into the session's input window without activating it, one burst per gap period. `0` uses the visible activation dance instead.
-- `SkipWhenActiveSeconds` default `0`. Set 60 to skip a tick while you have been typing on the local desktop.
+- `ClientLegacyFocusFallback` default `0`. Leave `0` to use silent `IHWindowClass` delivery with zero focus changes. Set `1` only to re-enable the legacy v1.7 `SendInput` / focus / restore fallback (which reads the legacy `ClientFallbackIdleSeconds`, `ClientMaxInputGapSeconds`, `ClientRestoreMinimized`, and `ClientBackgroundInjection` keys) for an unsupported client without `IHWindowClass`.
+- `SkipWhenActiveSeconds` default `0` (session mode only). Set `60` to skip a tick while you have been typing inside the remote session.
+- `KeepDisplayAwake` default `1` (session mode only).
 - `DebugLog` default `0`.
 
-Restart the app after editing the file.
+Restart the app after editing the file. Existing v1.1–v1.7 configs containing `ClientFallbackToSendInput=1` are automatically upgraded in behavior to silent delivery without needing manual edits.
 
 ## Verify it works
 
@@ -84,11 +85,11 @@ Restart the app after editing the file.
 CaffeineForWindowsApp.exe --selftest
 ```
 
-Run it while connected. The report lists every client window it can see with class and handle, posts F15 to each, and states how many accepted the message. The window list is the useful part: if the Windows App changes its window tree in a future build, the report shows it.
+Run it while connected. The report lists every client window it can see with class and handle, tests silent `IHWindowClass` keepalive delivery, confirms foreground focus did not change, and reports the read-only RDP client registry settings (`Allow Background Input`, `RemoteDesktop_SuppressWhenMinimized`).
 
-`--status` prints the resolved mode, session name, local idle time and the same window list. `--once` sends a single keepalive and exits with code 0 or 1, which suits a scheduled task.
+`--status` prints the resolved mode, session name, local idle time, and the same window list. `--once` sends a single keepalive and exits with code 0 or 1, which suits a scheduled task.
 
-Set `TimerIntervalSeconds=60`, leave the session untouched for longer than the host's idle limit, and watch it stay connected. The log at `%LOCALAPPDATA%\CaffeineForWindowsApp\logs\caffeine.log` shows each tick and which path delivered.
+Leave a session untouched in the background (or minimized) for longer than the host's idle limit and watch it stay connected with zero focus flashes. The log at `%LOCALAPPDATA%\CaffeineForWindowsApp\logs\caffeine.log` shows each tick and every session targeted.
 
 ## The dials you may not control
 
@@ -102,12 +103,9 @@ Windows 365 can hibernate or shut down a Cloud PC on disconnect. Preventing the 
 ## Troubleshooting
 
 - `no Windows App or Remote Desktop session window`: the client is closed or connected under a different user. Start the client, sign in, and run `--selftest` again.
-- `PostMessage refused by every window`: every `PostMessage` call failed, which points at a window handle that closed mid-tick. The next tick picks up the new window.
-- The session still drops with the client minimized: this build ignores posted keys, and SendInput cannot reach a minimized window. Leave the client window visible, or set `ClientFallbackIdleSeconds=0` and keep it in front.
-- One session out of several still drops: run `--status` and find that session's window. Minimized windows receive posted keys; if the host ignores them for that window, bring it back up so the SendInput pass can reach it.
-- The session drops while you work locally for long stretches: a background window goes at most `ClientMaxInputGapSeconds` without real input, whatever the idle gate says. Set it below the host's disconnect time; a five-minute policy needs 240 or less, and a tighter one needs less.
-- Log says `focus not taken`: Windows refused the focus change, so the tick injected nothing rather than send the key into whatever was in front. The gap clock keeps running and the next tick retries. Repeats every tick mean the client holds the foreground; run the tool in the same user session as the client and check for topmost windows over it.
-- The log shows a keepalive every interval and the session drops anyway: a different policy is in force. Compare the host pool RDP properties with the Intune session time limits.
+- `no IHWindowClass input host found`: the Windows App launcher/hub is open, but no Cloud PC or RDP session is actively connected, or a future client build renamed the RDP input window class. Run `--selftest` while connected and check the window tree output.
+- The log shows a keepalive every interval and the session drops anyway: check that `TimerIntervalSeconds` is shorter than the host's `MaxIdleTime` policy (e.g., `120`s for a 5-minute policy), and compare the host pool RDP properties with Intune session time limits.
+- Need the old focus-based `SendInput` fallback for a non-standard client: set `ClientLegacyFocusFallback=1` and `ClientFallbackToSendInput=1` in `CaffeineForWindowsApp.ini`.
 
 ## Build
 

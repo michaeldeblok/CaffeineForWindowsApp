@@ -45,28 +45,28 @@ start_client() {
     wine "$CLIENT" "Z:$1" "$2" "${3:-}" >/dev/null 2>&1 &
 }
 
-echo "### case 1: posted message only"
+echo "### case 1: silent IHWindowClass keepalive (single window)"
 kill_clients
-printf 'Mode=client\nClientFallbackToSendInput=0\nDebugLog=1\n' > "$CFG"
+printf 'Mode=client\nDebugLog=1\n' > "$CFG"
 KEYS=$(mktemp /tmp/caffeine-keys.XXXXXX.log)
 start_client "$KEYS" 20
 sleep 6
 wine "$APP" --once --mode client --config "Z:$CFG" > "$OUT" 2>&1
 rc=$?
 sleep 1
-echo "=== postmessage (exit $rc) ==="
+echo "=== silent single (exit $rc) ==="
 tr -d '\r' < "$OUT" | grep -v '^$'
 echo "--- key messages received by the fake client ---"
 tr -d '\r' < "$KEYS"
-if tr -d '\r' < "$OUT" | grep -q '3/3 window(s)' && grep -q 'KEYDOWN vk=126' "$KEYS"; then
-    echo "PASS: F15 reached the client window"
+if tr -d '\r' < "$OUT" | grep -q 'silent keepalive to 1/1 session(s)' && grep -q 'KEYDOWN vk=126' "$KEYS"; then
+    echo "PASS: F15 reached IHWindowClass silently"
 else
-    echo "FAIL: no F15 at the client window"
+    echo "FAIL: no F15 at IHWindowClass"
 fi
 kill_clients
 
-echo "### case 2: SendInput reaches every session window in one tick"
-printf 'Mode=client\nClientFallbackToSendInput=1\nClientFallbackIdleSeconds=0\nClientMaxInputGapSeconds=9999\nDebugLog=1\n' > "$CFG"
+echo "### case 2: silent IHWindowClass keepalive across multiple windows"
+printf 'Mode=client\nDebugLog=1\n' > "$CFG"
 KEYS_A=$(mktemp /tmp/caffeine-keys.XXXXXX.log)
 KEYS_B=$(mktemp /tmp/caffeine-keys.XXXXXX.log)
 start_client "$KEYS_A" 25
@@ -81,18 +81,16 @@ echo "--- key messages received by client 1 ---"
 tr -d '\r' < "$KEYS_A"
 echo "--- key messages received by client 2 ---"
 tr -d '\r' < "$KEYS_B"
-if tr -d '\r' < "$OUT" | grep -q '6/6 window(s)' \
-   && tr -d '\r' < "$OUT" | grep -q 'SendInput delivered to 2/2 window(s)' \
-   && tr -d '\r' < "$OUT" | grep -q 'input-window' \
+if tr -d '\r' < "$OUT" | grep -q 'silent keepalive to 2/2 session(s)' \
    && grep -q 'KEYDOWN vk=126' "$KEYS_A" && grep -q 'KEYDOWN vk=126' "$KEYS_B"; then
-    echo "PASS: F15 reached both session windows in one tick through the input window"
+    echo "PASS: F15 reached both session IHWindowClass targets in one tick"
 else
-    echo "FAIL: a session window missed the SendInput pass"
+    echo "FAIL: a session window missed silent delivery"
 fi
 kill_clients
 
-echo "### case 3: minimized session window still receives posted keys"
-printf 'Mode=client\nClientFallbackToSendInput=1\nClientFallbackIdleSeconds=0\nClientMaxInputGapSeconds=0\nClientRestoreMinimized=0\nDebugLog=1\n' > "$CFG"
+echo "### case 3: minimized session window receives silent WM_SETFOCUS -> F15 -> WM_KILLFOCUS without restore"
+printf 'Mode=client\nDebugLog=1\n' > "$CFG"
 KEYS=$(mktemp /tmp/caffeine-keys.XXXXXX.log)
 start_client "$KEYS" 20 2
 sleep 6
@@ -104,39 +102,12 @@ tr -d '\r' < "$OUT" | grep -v '^$'
 echo "--- key messages received by the fake client ---"
 tr -d '\r' < "$KEYS"
 if tr -d '\r' < "$OUT" | grep -q '1 minimized' \
-   && tr -d '\r' < "$OUT" | grep -q 'SendInput skipped' \
-   && grep -q 'KEYDOWN vk=126' "$KEYS"; then
-    echo "PASS: F15 reached the minimized window and SendInput correctly held back"
+   && grep -q 'SETFOCUS' "$KEYS" \
+   && grep -q 'KEYDOWN vk=126' "$KEYS" \
+   && grep -q 'KILLFOCUS' "$KEYS" \
+   && ! grep -q 'state=Normal' "$KEYS"; then
+    echo "PASS: F15 reached minimized IHWindowClass silently without restoring"
 else
-    echo "FAIL: minimized window missed the keepalive or SendInput ran anyway"
-fi
-kill_clients
-
-echo "### case 4: gap enforcement feeds every window while the idle gate is closed"
-printf 'Mode=client\nClientFallbackToSendInput=1\nClientFallbackIdleSeconds=9999\nClientMaxInputGapSeconds=240\nClientRestoreMinimized=1\nDebugLog=1\n' > "$CFG"
-KEYS_A=$(mktemp /tmp/caffeine-keys.XXXXXX.log)
-KEYS_B=$(mktemp /tmp/caffeine-keys.XXXXXX.log)
-start_client "$KEYS_A" 25
-start_client "$KEYS_B" 25 2
-sleep 7
-wine "$APP" --once --mode client --config "Z:$CFG" > "$OUT" 2>&1
-rc=$?
-sleep 1
-echo "=== gap-fed (exit $rc) ==="
-tr -d '\r' < "$OUT" | grep -v '^$'
-echo "--- visible client ---"
-tr -d '\r' < "$KEYS_A"
-echo "--- minimized client (must show restored, then keys, then minimized) ---"
-tr -d '\r' < "$KEYS_B"
-if tr -d '\r' < "$OUT" | grep -q 'SendInput delivered to 1/1 window(s)' \
-   && tr -d '\r' < "$OUT" | grep -q 'restored 1 minimized window' \
-   && tr -d '\r' < "$OUT" | grep -qE 'input-window|[1-9] front' \
-   && grep -q 'KEYDOWN vk=126' "$KEYS_A" \
-   && grep -q 'KEYDOWN vk=126' "$KEYS_B" \
-   && grep -q 'state=Normal' "$KEYS_B" \
-   && grep -q 'state=Minimized' "$KEYS_B"; then
-    echo "PASS: idle gate closed, both windows gap-fed, minimized one restored and re-minimized"
-else
-    echo "FAIL: gap enforcement or restore did not work"
+    echo "FAIL: minimized window missed silent keepalive or restored unexpectedly"
 fi
 kill_clients

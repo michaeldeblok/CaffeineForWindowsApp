@@ -65,15 +65,22 @@ namespace CaffeineForWindowsApp
                 ? "  [ok]   GetLastInputInfo: " + idle + "s since last input"
                 : "  [warn] GetLastInputInfo unavailable, idle-based skipping disabled");
 
-            int error;
-            if (SessionKeeper.SendKey((ushort)cfg.KeyValue, out error))
+            if (mode == Modes.Session || cfg.ClientLegacyFocusFallback)
             {
-                sb.AppendLine("  [ok]   SendInput: F15 down/up accepted");
+                int error;
+                if (SessionKeeper.SendKey((ushort)cfg.KeyValue, out error))
+                {
+                    sb.AppendLine("  [ok]   SendInput: F15 down/up accepted");
+                }
+                else
+                {
+                    failures++;
+                    sb.AppendLine("  [FAIL] SendInput error " + error);
+                }
             }
             else
             {
-                failures++;
-                sb.AppendLine("  [FAIL] SendInput error " + error);
+                sb.AppendLine("  [info] SendInput probe skipped (silent IHWindowClass client mode does not use SendInput)");
             }
 
             bool mutexFree;
@@ -86,6 +93,13 @@ namespace CaffeineForWindowsApp
 
             if (mode == Modes.Client)
             {
+                if (cfg.LegacyFocusConfigIgnored)
+                {
+                    sb.AppendLine("  [info] legacy ClientFallbackToSendInput=1 in config ignored (v1.8+ uses silent IHWindowClass delivery; set ClientLegacyFocusFallback=1 to re-enable)");
+                }
+
+                AppendRdpRegistryInfo(sb);
+
                 var windows = ClientKeeper.FindSessionWindows();
                 if (windows.Count == 0)
                 {
@@ -94,65 +108,53 @@ namespace CaffeineForWindowsApp
                 }
                 else
                 {
-                    int posted = 0;
+                    IntPtr foregroundBefore = NativeMethods.GetForegroundWindow();
+                    int silentOk = 0;
+                    int silentTargets = 0;
+                    int minimizedTargets = 0;
+
                     foreach (RemoteWindow window in windows)
                     {
-                        bool ok = ClientKeeper.PostKey(window.Handle, (ushort)cfg.KeyValue);
-                        if (ok)
+                        if (window.IsInputHost)
                         {
-                            posted++;
-                        }
+                            silentTargets++;
+                            if (window.IsMinimized)
+                            {
+                                minimizedTargets++;
+                            }
 
-                        sb.AppendLine("  [" + (ok ? "ok" : "warn") + "] window: " + ClientKeeper.Describe(window));
+                            bool isFg = foregroundBefore == window.TopHandle && !window.IsMinimized && window.IsVisible;
+                            bool ok = ClientKeeper.PostSilentKey(window.Handle, window.TopHandle, (ushort)cfg.KeyValue, isFg);
+                            if (ok)
+                            {
+                                silentOk++;
+                            }
+
+                            sb.AppendLine("  [" + (ok ? "ok]  " : "warn]") + " target: " + ClientKeeper.Describe(window));
+                        }
+                        else
+                        {
+                            sb.AppendLine("  [info] window: " + ClientKeeper.Describe(window));
+                        }
                     }
 
-                    sb.AppendLine(posted > 0
-                        ? "  [ok]   PostMessage accepted by " + posted + " of " + windows.Count + " window(s)"
-                        : "  [warn] PostMessage refused by every window, SendInput fallback is the only path");
+                    IntPtr foregroundAfter = NativeMethods.GetForegroundWindow();
+                    bool fgUnchanged = foregroundBefore == foregroundAfter;
 
-                    RemoteWindow probe = windows.Find(delegate(RemoteWindow w) { return w.IsTopLevel && !w.IsMinimized && w.ClassName != "#32770"; });
-                    if (probe != null)
+                    if (silentTargets > 0)
                     {
-                        RemoteWindow axChild = windows.Find(delegate(RemoteWindow w)
-                        {
-                            return w.TopHandle == probe.TopHandle && w.ClassName == ClientKeeper.AxHostClass;
-                        });
-                        RemoteWindow ihChild = windows.Find(delegate(RemoteWindow w)
-                        {
-                            return w.TopHandle == probe.TopHandle && w.ClassName == ClientKeeper.InputHostClass;
-                        });
-                        IntPtr learned = ClientKeeper.GetLearnedInputWindow(probe.TopHandle);
-                        IntPtr preferred = learned != IntPtr.Zero
-                            ? learned
-                            : (ihChild == null ? IntPtr.Zero : ihChild.Handle);
-                        int focusError;
-                        bool inputSurface;
-                        bool foregroundRestored;
-                        bool ok = ClientKeeper.SendKeyInBackground(
-                            probe,
-                            preferred,
-                            axChild == null ? IntPtr.Zero : axChild.Handle,
-                            (ushort)cfg.KeyValue,
-                            out focusError,
-                            out inputSurface,
-                            out foregroundRestored);
-                        sb.AppendLine(ok && inputSurface
-                            ? "  [ok]   background probe: key delivered into the session's input window, no activation"
-                            : (ok
-                                ? "  [warn] background probe: key delivered to the remembered focus window, not a session input window"
-                                : (focusError == -3
-                                    ? "  [warn] background probe: no candidate window takes focus, the activation dance remains"
-                                    : "  [warn] background probe failed, error " + focusError)));
-                        if (ok && foregroundRestored)
-                        {
-                            sb.AppendLine("  [warn] background probe: the client pulled itself to the foreground and the tool put it back");
-                        }
-
-                        AppendFocusSweep(sb, windows, probe);
+                        sb.AppendLine(string.Format(
+                            CultureInfo.InvariantCulture,
+                            "  [{0} silent IHWindowClass keepalive: {1}/{2} target(s) accepted ({3} minimized, foreground {4})",
+                            silentOk > 0 ? "ok]  " : "warn]",
+                            silentOk,
+                            silentTargets,
+                            minimizedTargets,
+                            fgUnchanged ? "unchanged" : "changed"));
                     }
                     else
                     {
-                        sb.AppendLine("  [info] no visible session window available for a background probe");
+                        sb.AppendLine("  [warn] no IHWindowClass input host found under any client window (connect to a Cloud PC / RDP session first)");
                     }
 
                     AppendWindowSummary(sb, windows);
@@ -206,6 +208,7 @@ namespace CaffeineForWindowsApp
 
             if (mode == Modes.Client)
             {
+                AppendRdpRegistryInfo(sb);
                 var windows = ClientKeeper.FindSessionWindows();
                 sb.AppendLine("Client windows: " + windows.Count);
                 foreach (RemoteWindow window in windows)
@@ -220,39 +223,26 @@ namespace CaffeineForWindowsApp
             return 0;
         }
 
-        /// <summary>
-        /// Reports which windows of a session accept keyboard focus while the
-        /// session sits in the background. The one that does is where a key
-        /// has to land for the session to count it, so this line names the
-        /// target when the automatic choice goes wrong.
-        /// </summary>
-        private static void AppendFocusSweep(StringBuilder sb, List<RemoteWindow> windows, RemoteWindow session)
+        private static void AppendRdpRegistryInfo(StringBuilder sb)
         {
-            string[] classes = { ClientKeeper.InputHostClass, ClientKeeper.AxHostClass, "UIMainClass" };
-            var parts = new List<string>();
-            parts.Add(ClientKeeper.TryFocusWindow(session.TopHandle) ? "top ok" : "top refused");
-            foreach (string className in classes)
-            {
-                RemoteWindow child = windows.Find(delegate(RemoteWindow w)
-                {
-                    return w.TopHandle == session.TopHandle && w.ClassName == className;
-                });
-                if (child == null)
-                {
-                    continue;
-                }
+            string bgSource;
+            int? bgVal = ClientKeeper.ReadRdpClientSetting("Allow Background Input", out bgSource);
+            string minSource;
+            int? minVal = ClientKeeper.ReadRdpClientSetting("RemoteDesktop_SuppressWhenMinimized", out minSource);
 
-                parts.Add(ClientKeeper.TryFocusWindow(child.Handle)
-                    ? className + " ok"
-                    : className + " refused");
-            }
-
-            sb.AppendLine("  [info] focus sweep \"" + session.Title + "\": " + string.Join(", ", parts.ToArray()));
+            sb.AppendLine(string.Format(
+                CultureInfo.InvariantCulture,
+                "  [info] RDP registry: Allow Background Input={0} ({1}), RemoteDesktop_SuppressWhenMinimized={2} ({3})",
+                bgVal.HasValue ? bgVal.Value.ToString(CultureInfo.InvariantCulture) : "default(0)",
+                bgSource,
+                minVal.HasValue ? minVal.Value.ToString(CultureInfo.InvariantCulture) : "default(0)",
+                minSource));
         }
 
         private static void AppendWindowSummary(StringBuilder sb, List<RemoteWindow> windows)
         {
             int top = 0;
+            int inputHosts = 0;
             int minimized = 0;
             int hidden = 0;
             foreach (RemoteWindow window in windows)
@@ -260,6 +250,11 @@ namespace CaffeineForWindowsApp
                 if (window.IsTopLevel)
                 {
                     top++;
+                }
+
+                if (window.IsInputHost)
+                {
+                    inputHosts++;
                 }
 
                 if (window.IsMinimized && window.IsTopLevel)
@@ -275,14 +270,17 @@ namespace CaffeineForWindowsApp
 
             sb.AppendLine(string.Format(
                 CultureInfo.InvariantCulture,
-                "  [info] {0} window(s): {1} top-level, {2} child, {3} minimized, {4} hidden",
-                windows.Count, top, windows.Count - top, minimized, hidden));
+                "  [info] {0} window(s): {1} top-level, {2} input host(s) (IHWindowClass), {3} minimized, {4} hidden",
+                windows.Count, top, inputHosts, minimized, hidden));
 
-            if (top == 1)
+            if (top == 1 && inputHosts > 1)
             {
-                sb.AppendLine("  [info] one top-level client window: when several sessions share it, only the");
-                sb.AppendLine("         active tab receives input. Open each session in its own window when the");
-                sb.AppendLine("         client offers that setting.");
+                sb.AppendLine("  [info] tabbed client window detected: all " + inputHosts + " IHWindowClass input hosts are targeted silently.");
+            }
+            else if (top == 1 && inputHosts <= 1)
+            {
+                sb.AppendLine("  [info] one top-level client window: when several sessions share it as tabs and only one");
+                sb.AppendLine("         IHWindowClass exists, open each session in its own window if the client offers it.");
             }
         }
 
