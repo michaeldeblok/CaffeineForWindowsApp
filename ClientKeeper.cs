@@ -219,13 +219,6 @@ namespace CaffeineForWindowsApp
         {
             win32Error = 0;
             viaAxHost = false;
-            if (NativeMethods.GetForegroundWindow() == window.TopHandle)
-            {
-                bool direct = SessionKeeper.SendKey(virtualKey, out win32Error);
-                viaAxHost = direct;
-                return direct;
-            }
-
             IntPtr topLevel = window.TopHandle;
             uint targetPid;
             uint targetThread = NativeMethods.GetWindowThreadProcessId(topLevel, out targetPid);
@@ -236,31 +229,41 @@ namespace CaffeineForWindowsApp
                 ? 0
                 : NativeMethods.GetWindowThreadProcessId(foreground, out foregroundPid);
 
-            bool attachedForeground = foregroundThread != 0
-                                      && foregroundThread != currentThread
-                                      && NativeMethods.AttachThreadInput(currentThread, foregroundThread, true);
-            bool attachedTarget = targetThread != 0
-                                  && targetThread != currentThread
-                                  && targetThread != foregroundThread
-                                  && NativeMethods.AttachThreadInput(currentThread, targetThread, true);
+            IntPtr focusWindow = axHostChild;
+            if (focusWindow == IntPtr.Zero)
+            {
+                var info = new NativeMethods.GUITHREADINFO();
+                info.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(NativeMethods.GUITHREADINFO));
+                if (NativeMethods.GetGUIThreadInfo(targetThread, ref info) && info.hwndFocus != IntPtr.Zero)
+                {
+                    focusWindow = info.hwndFocus;
+                }
+                else
+                {
+                    focusWindow = topLevel;
+                }
+            }
+
+            // The focus window can live on its own thread: the Windows App hosts the
+            // RDP control on a thread separate from its XAML shell, and SetFocus
+            // only reaches a window whose thread's queue is attached to the caller.
+            // Attach to every thread involved instead of the top-level's alone.
+            uint focusPid;
+            uint focusThread = NativeMethods.GetWindowThreadProcessId(focusWindow, out focusPid);
+            var attached = new List<uint>();
+            foreach (uint thread in new[] { foregroundThread, targetThread, focusThread })
+            {
+                if (thread != 0
+                    && thread != currentThread
+                    && !attached.Contains(thread)
+                    && NativeMethods.AttachThreadInput(currentThread, thread, true))
+                {
+                    attached.Add(thread);
+                }
+            }
 
             try
             {
-                IntPtr focusWindow = axHostChild;
-                if (focusWindow == IntPtr.Zero)
-                {
-                    var info = new NativeMethods.GUITHREADINFO();
-                    info.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(NativeMethods.GUITHREADINFO));
-                    if (NativeMethods.GetGUIThreadInfo(targetThread, ref info) && info.hwndFocus != IntPtr.Zero)
-                    {
-                        focusWindow = info.hwndFocus;
-                    }
-                    else
-                    {
-                        focusWindow = topLevel;
-                    }
-                }
-
                 IntPtr previousFocus = NativeMethods.GetFocus();
                 NativeMethods.SetFocus(focusWindow);
                 bool focused = NativeMethods.GetFocus() == focusWindow;
@@ -281,19 +284,14 @@ namespace CaffeineForWindowsApp
                     NativeMethods.SetFocus(previousFocus);
                 }
 
-                viaAxHost = sent && focusWindow == axHostChild;
+                viaAxHost = sent && axHostChild != IntPtr.Zero && focusWindow == axHostChild;
                 return sent;
             }
             finally
             {
-                if (attachedTarget)
+                foreach (uint thread in attached)
                 {
-                    NativeMethods.AttachThreadInput(currentThread, targetThread, false);
-                }
-
-                if (attachedForeground)
-                {
-                    NativeMethods.AttachThreadInput(currentThread, foregroundThread, false);
+                    NativeMethods.AttachThreadInput(currentThread, thread, false);
                 }
             }
         }

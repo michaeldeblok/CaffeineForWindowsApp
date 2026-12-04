@@ -169,6 +169,7 @@ namespace CaffeineForWindowsApp
                 int gapFed = 0;
                 int danced = 0;
                 int axFed = 0;
+                int frontFed = 0;
                 int viaFocusWindow = 0;
                 foreach (RemoteWindow target in sendTargets)
                 {
@@ -189,7 +190,18 @@ namespace CaffeineForWindowsApp
                     bool sent = false;
                     bool realInput = false;
 
-                    if (cfg.ClientBackgroundInjection)
+                    if (alreadyFocused)
+                    {
+                        // The session in front takes a direct key. No window
+                        // changes focus, so no attach and no dance are needed.
+                        if (SessionKeeper.SendKey((ushort)cfg.KeyValue, out error))
+                        {
+                            sent = true;
+                            realInput = true;
+                            frontFed++;
+                        }
+                    }
+                    else if (cfg.ClientBackgroundInjection)
                     {
                         bool viaAxHost;
                         sent = ClientKeeper.SendKeyInBackground(
@@ -209,7 +221,7 @@ namespace CaffeineForWindowsApp
                         }
                     }
 
-                    if (!sent && (alreadyFocused || idleEnough || gap))
+                    if (!sent && !alreadyFocused && (idleEnough || gap))
                     {
                         sent = ClientKeeper.FocusAndSendKey(target.TopHandle, (ushort)cfg.KeyValue, out error);
                         if (sent)
@@ -244,8 +256,9 @@ namespace CaffeineForWindowsApp
                 if (fed.Count > 0)
                 {
                     string gapNote = gapFed > 0 ? " (" + gapFed + " gap-fed)" : string.Empty;
-                    string pathNote = axFed > 0 || viaFocusWindow > 0 || danced > 0
-                        ? " [" + axFed + " ax-host"
+                    string pathNote = frontFed > 0 || axFed > 0 || viaFocusWindow > 0 || danced > 0
+                        ? " [" + frontFed + " front"
+                          + (axFed > 0 ? ", " + axFed + " ax-host" : string.Empty)
                           + (viaFocusWindow > 0 ? ", " + viaFocusWindow + " focus-window" : string.Empty)
                           + (danced > 0 ? ", " + danced + " dance" : string.Empty)
                           + "]"
