@@ -133,6 +133,17 @@ foreach ($extra in @('README.md', 'CaffeineForWindowsApp.ini')) {
 }
 Write-Host "Installed to $target"
 
+# Files downloaded inside a zip carry the mark of the web, and SmartScreen reacts
+# to it on first launch with a consent prompt that shows up as "canceled by the
+# user" when dismissed. Clearing the mark lets the installed copy start quietly.
+try
+{
+    Get-ChildItem $target -File | ForEach-Object { Unblock-File -LiteralPath $_.FullName -ErrorAction SilentlyContinue }
+}
+catch
+{
+}
+
 if ($Machine) {
     $exePath = Join-Path $target $ExeName
     New-ItemProperty -Path $runKey -Name $AppName -Value "`"$exePath`"" -PropertyType String -Force | Out-Null
@@ -157,8 +168,17 @@ if ($Machine) {
 }
 
 if (-not $NoStart) {
-    Start-Process -FilePath (Join-Path $target $ExeName) -WorkingDirectory $target
-    Write-Host 'Started. Look for the amber coffee cup in the notification area.'
+    try
+    {
+        Start-Process -FilePath (Join-Path $target $ExeName) -WorkingDirectory $target
+        Write-Host 'Started. Look for the amber coffee cup in the notification area.'
+    }
+    catch
+    {
+        Write-Host 'Installed, but the launch was blocked by a security prompt (SmartScreen or antivirus).'
+        Write-Host "Start it once by hand: & '$(Join-Path $target $ExeName)'"
+        Write-Host 'If Windows asks, choose More info, then Run anyway. After the first run it starts from the Startup shortcut.'
+    }
 }
 
 Write-Host ''
