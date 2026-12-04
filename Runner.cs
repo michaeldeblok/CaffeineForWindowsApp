@@ -172,6 +172,21 @@ namespace CaffeineForWindowsApp
                 int frontFed = 0;
                 int viaFocusWindow = 0;
                 int pulledBack = 0;
+                bool anyAttempted = false;
+
+                // One burst per gap period: when any background window goes
+                // due, every background window is injected on the same tick,
+                // so the flash lands once per period instead of dribbling one
+                // window at a time across neighboring ticks.
+                bool anyGapDue = false;
+                foreach (RemoteWindow t in sendTargets)
+                {
+                    if (GapExceeded(t.TopHandle.ToInt64(), now, cfg.ClientMaxInputGapSeconds))
+                    {
+                        anyGapDue = true;
+                        break;
+                    }
+                }
                 foreach (RemoteWindow target in sendTargets)
                 {
                     bool alreadyFocused = foreground == target.TopHandle;
@@ -190,6 +205,7 @@ namespace CaffeineForWindowsApp
                     int error = 0;
                     bool sent = false;
                     bool realInput = false;
+                    bool attempted = false;
 
                     if (alreadyFocused)
                     {
@@ -203,14 +219,13 @@ namespace CaffeineForWindowsApp
                             ClientKeeper.LearnInputWindow(target.TopHandle);
                         }
                     }
-                    else if (cfg.ClientBackgroundInjection && gap)
+                    else if (cfg.ClientBackgroundInjection && (gap || anyGapDue))
                     {
-                        // One injection per gap period per window, not one per
-                        // tick: a background client reacts to a key with a brief
-                        // flip and a taskbar flash, and the host only needs
-                        // input inside the disconnect policy. The gap clock is
-                        // the cadence, and 0 silences background injection
-                        // entirely.
+                        // One burst per gap period, not one injection per tick:
+                        // a background client reacts to a key with a taskbar
+                        // flash, and the host only needs input inside the
+                        // disconnect policy. The gap clock is the cadence, and
+                        // 0 silences background injection entirely.
                         // Preferred focus target: the window the session itself
                         // uses for typing when it is in front, then the input
                         // host child. Either is a session input surface; the
@@ -227,6 +242,8 @@ namespace CaffeineForWindowsApp
 
                         bool inputSurface;
                         bool foregroundRestored;
+                        attempted = true;
+                        anyAttempted = true;
                         sent = ClientKeeper.SendKeyInBackground(
                             target,
                             preferred,
@@ -253,6 +270,8 @@ namespace CaffeineForWindowsApp
 
                     if (!sent && !alreadyFocused && (idleEnough || gap))
                     {
+                        attempted = true;
+                        anyAttempted = true;
                         sent = ClientKeeper.FocusAndSendKey(target.TopHandle, (ushort)cfg.KeyValue, out error);
                         if (sent)
                         {
@@ -279,7 +298,7 @@ namespace CaffeineForWindowsApp
                             MarkFed(target.TopHandle.ToInt64(), now);
                         }
                     }
-                    else
+                    else if (attempted)
                     {
                         detail.Add(error == -2
                             ? "focus not taken at \"" + ShortTitle(target.Title) + "\", the client kept the foreground"
@@ -305,12 +324,16 @@ namespace CaffeineForWindowsApp
                 {
                     detail.Add("SendInput skipped, every session window is minimized");
                 }
-                else
+                else if (anyAttempted)
                 {
                     detail.Add(string.Format(
                         CultureInfo.InvariantCulture,
                         "background injection failed everywhere, dance held while the desktop was active {0}s ago; the {1}s gap forces the dance",
                         idle, cfg.ClientMaxInputGapSeconds));
+                }
+                else
+                {
+                    detail.Add("real input held, every session window fed inside the gap");
                 }
 
                 // A minimized window cannot take a focus change. Restore it, send, put
