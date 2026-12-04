@@ -200,6 +200,90 @@ namespace CaffeineForWindowsApp
         }
 
         /// <summary>
+        /// Background injection: attaches the input queues of this thread, the
+        /// foreground thread and the session's thread, then moves keyboard focus
+        /// onto the session window without activating it and sends the key. The
+        /// client forwards the key exactly as it forwards a typed one, and no
+        /// window comes to the front, flashes in the taskbar, or gets restored
+        /// afterwards. Returns false with win32Error -3 when focus will not
+        /// move, so the caller can fall back to the activation dance.
+        /// </summary>
+        public static bool SendKeyInBackground(RemoteWindow window, ushort virtualKey, out int win32Error)
+        {
+            win32Error = 0;
+            if (NativeMethods.GetForegroundWindow() == window.TopHandle)
+            {
+                return SessionKeeper.SendKey(virtualKey, out win32Error);
+            }
+
+            IntPtr topLevel = window.TopHandle;
+            uint targetPid;
+            uint targetThread = NativeMethods.GetWindowThreadProcessId(topLevel, out targetPid);
+            uint currentThread = NativeMethods.GetCurrentThreadId();
+            IntPtr foreground = NativeMethods.GetForegroundWindow();
+            uint foregroundPid;
+            uint foregroundThread = foreground == IntPtr.Zero
+                ? 0
+                : NativeMethods.GetWindowThreadProcessId(foreground, out foregroundPid);
+
+            bool attachedForeground = foregroundThread != 0
+                                      && foregroundThread != currentThread
+                                      && NativeMethods.AttachThreadInput(currentThread, foregroundThread, true);
+            bool attachedTarget = targetThread != 0
+                                  && targetThread != currentThread
+                                  && targetThread != foregroundThread
+                                  && NativeMethods.AttachThreadInput(currentThread, targetThread, true);
+
+            try
+            {
+                // The window that holds focus when the session is in use. Focusing
+                // the session's own focus window makes the client forward the key
+                // the same way it forwards a typed one.
+                var info = new NativeMethods.GUITHREADINFO();
+                info.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(NativeMethods.GUITHREADINFO));
+                IntPtr focusWindow = topLevel;
+                if (NativeMethods.GetGUIThreadInfo(targetThread, ref info) && info.hwndFocus != IntPtr.Zero)
+                {
+                    focusWindow = info.hwndFocus;
+                }
+
+                IntPtr previousFocus = NativeMethods.GetFocus();
+                NativeMethods.SetFocus(focusWindow);
+                bool focused = NativeMethods.GetFocus() == focusWindow;
+                if (!focused)
+                {
+                    win32Error = -3;
+                    if (previousFocus != IntPtr.Zero && previousFocus != focusWindow)
+                    {
+                        NativeMethods.SetFocus(previousFocus);
+                    }
+
+                    return false;
+                }
+
+                bool sent = SessionKeeper.SendKey(virtualKey, out win32Error);
+                if (previousFocus != IntPtr.Zero && previousFocus != focusWindow)
+                {
+                    NativeMethods.SetFocus(previousFocus);
+                }
+
+                return sent;
+            }
+            finally
+            {
+                if (attachedTarget)
+                {
+                    NativeMethods.AttachThreadInput(currentThread, targetThread, false);
+                }
+
+                if (attachedForeground)
+                {
+                    NativeMethods.AttachThreadInput(currentThread, foregroundThread, false);
+                }
+            }
+        }
+
+        /// <summary>
         /// Focus-based path for clients whose window procedure ignores posted key
         /// messages. SendInput reaches whatever window is actually in front, so the
         /// focus change is verified before injecting: a silent SetForegroundWindow

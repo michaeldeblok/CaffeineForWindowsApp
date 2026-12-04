@@ -17,7 +17,7 @@ The session host decides when a session is idle, and it measures from the last i
 Two delivery paths run on each tick, in this order.
 
 1. `PostMessage(WM_KEYDOWN)` and `WM_KEYUP` with F15 to every window of the Windows App process, child windows included. The RDP ActiveX (`rdclientax.dll`) lives inside that window tree, and the container class varies between builds, so discovery is process-based. Posted messages need no focus, which means this path works while the session window is minimized and while the local desktop is locked.
-2. `SendInput` with a session window in front, for clients whose window procedure ignores posted keys. It restores the previous foreground window within about 100ms and runs on every non-minimized window each tick. The idle gate keeps the focus change away from an active desktop, and `ClientMaxInputGapSeconds` overrides the gate once a window has gone too long without real input.
+2. `SendInput` with keyboard focus moved onto the session window, for clients whose window procedure ignores posted keys. The input queues are attached and the focus moves without an activation, so the window stays where it is and the previous focus returns within milliseconds. The activation dance remains as a fallback and for minimized windows. The idle gate keeps injections away from an active desktop, and `ClientMaxInputGapSeconds` overrides the gate once a window has gone too long without real input.
 
 The log records which path delivered and how many windows accepted the message.
 
@@ -25,9 +25,7 @@ The log records which path delivered and how many windows accepted the message.
 
 Every session window gets a posted key on every tick, minimized or not. A minimized window reports a bogus off-screen rectangle to `GetWindowRect`, so builds before 1.2.0 silently dropped minimized sessions from the list; 1.2.0 keeps them.
 
-The SendInput path reaches every non-minimized window on every tick. The window in front takes no focus change; the others take a brief one, which the idle gate keeps away from an active desktop.
-
-An idle gate alone starves background sessions while you type somewhere else, so `ClientMaxInputGapSeconds` (default 240) forces real input to a window once it has gone that long without any, gate or no gate. A host with a five-minute disconnect time survives the defaults: a 240-second worst-case gap beats a 300-second policy.
+The SendInput path reaches every non-minimized window on every tick. Each background window takes a keyboard focus change that lasts milliseconds and activates nothing: no window comes to the front, nothing flashes in the taskbar. The idle gate keeps injections away from an active desktop, and `ClientMaxInputGapSeconds` (default 240) forces real input to a window once it has gone that long without any, gate or no gate. A host with a five-minute disconnect time survives the defaults: a 240-second worst-case gap beats a 300-second policy.
 
 A minimized window cannot take a focus change. `ClientRestoreMinimized` (default 1) restores one briefly when its gap runs out, sends the key, and minimizes it again.
 
@@ -44,8 +42,8 @@ Sessions that share one window as tabs receive input only in the active tab. `--
 Per-user, no admin, on the desktop that runs Windows App:
 
 ```powershell
-Expand-Archive .\CaffeineForWindowsApp-1.3.1.zip -DestinationPath .
-cd CaffeineForWindowsApp-1.3.1
+Expand-Archive .\CaffeineForWindowsApp-1.4.0.zip -DestinationPath .
+cd CaffeineForWindowsApp-1.4.0
 .\install.ps1
 ```
 

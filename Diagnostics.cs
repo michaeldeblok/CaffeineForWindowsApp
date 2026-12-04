@@ -114,16 +114,16 @@ namespace CaffeineForWindowsApp
                     if (probe != null)
                     {
                         int focusError;
-                        bool ok = ClientKeeper.FocusAndSendKey(probe.TopHandle, (ushort)cfg.KeyValue, out focusError);
+                        bool ok = ClientKeeper.SendKeyInBackground(probe, (ushort)cfg.KeyValue, out focusError);
                         sb.AppendLine(ok
-                            ? "  [ok]   focus probe: real input delivered to the first session window"
-                            : (focusError == -2
-                                ? "  [warn] focus probe: the client refused to yield the foreground"
-                                : "  [warn] focus probe failed, error " + focusError));
+                            ? "  [ok]   background probe: key delivered without an activation"
+                            : (focusError == -3
+                                ? "  [warn] background probe: focus would not move, the activation dance remains"
+                                : "  [warn] background probe failed, error " + focusError));
                     }
                     else
                     {
-                        sb.AppendLine("  [info] no visible session window available for a focus probe");
+                        sb.AppendLine("  [info] no visible session window available for a background probe");
                     }
 
                     AppendWindowSummary(sb, windows);

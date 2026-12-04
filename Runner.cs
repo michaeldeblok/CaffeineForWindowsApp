@@ -157,6 +157,7 @@ namespace CaffeineForWindowsApp
 
                 var fed = new List<string>();
                 int gapFed = 0;
+                int danced = 0;
                 foreach (RemoteWindow target in sendTargets)
                 {
                     bool alreadyFocused = foreground == target.TopHandle;
@@ -167,7 +168,17 @@ namespace CaffeineForWindowsApp
                     }
 
                     int error;
-                    if (ClientKeeper.FocusAndSendKey(target.TopHandle, (ushort)cfg.KeyValue, out error))
+                    bool sent = ClientKeeper.SendKeyInBackground(target, (ushort)cfg.KeyValue, out error);
+                    if (!sent && error == -3)
+                    {
+                        sent = ClientKeeper.FocusAndSendKey(target.TopHandle, (ushort)cfg.KeyValue, out error);
+                        if (sent)
+                        {
+                            danced++;
+                        }
+                    }
+
+                    if (sent)
                     {
                         sentInput = true;
                         MarkFed(target.TopHandle.ToInt64(), now);
@@ -189,7 +200,8 @@ namespace CaffeineForWindowsApp
                 {
                     string gapNote = gapFed > 0 ? " (" + gapFed + " gap-fed)" : string.Empty;
                     detail.Add("SendInput delivered to " + fed.Count + "/" + sendTargets.Count + " window(s): "
-                               + string.Join(", ", fed.ToArray()) + gapNote);
+                               + string.Join(", ", fed.ToArray()) + gapNote
+                               + (danced > 0 ? "; activation dance at " + danced + " window(s)" : string.Empty));
                 }
                 else if (sendTargets.Count == 0)
                 {
