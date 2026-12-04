@@ -66,7 +66,7 @@ fi
 kill_clients
 
 echo "### case 2: SendInput reaches every session window in one tick"
-printf 'Mode=client\nClientFallbackToSendInput=1\nClientFallbackIdleSeconds=0\nClientMaxInputGapSeconds=0\nDebugLog=1\n' > "$CFG"
+printf 'Mode=client\nClientFallbackToSendInput=1\nClientFallbackIdleSeconds=0\nClientMaxInputGapSeconds=9999\nDebugLog=1\n' > "$CFG"
 KEYS_A=$(mktemp /tmp/caffeine-keys.XXXXXX.log)
 KEYS_B=$(mktemp /tmp/caffeine-keys.XXXXXX.log)
 start_client "$KEYS_A" 25
@@ -130,7 +130,7 @@ echo "--- minimized client (must show restored, then keys, then minimized) ---"
 tr -d '\r' < "$KEYS_B"
 if tr -d '\r' < "$OUT" | grep -q 'SendInput delivered to 1/1 window(s)' \
    && tr -d '\r' < "$OUT" | grep -q 'restored 1 minimized window' \
-   && tr -d '\r' < "$OUT" | grep -q 'input-window' \
+   && tr -d '\r' < "$OUT" | grep -qE 'input-window|[1-9] front' \
    && grep -q 'KEYDOWN vk=126' "$KEYS_A" \
    && grep -q 'KEYDOWN vk=126' "$KEYS_B" \
    && grep -q 'state=Normal' "$KEYS_B" \

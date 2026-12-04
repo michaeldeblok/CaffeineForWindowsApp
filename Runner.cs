@@ -203,8 +203,14 @@ namespace CaffeineForWindowsApp
                             ClientKeeper.LearnInputWindow(target.TopHandle);
                         }
                     }
-                    else if (cfg.ClientBackgroundInjection)
+                    else if (cfg.ClientBackgroundInjection && gap)
                     {
+                        // One injection per gap period per window, not one per
+                        // tick: a background client reacts to a key with a brief
+                        // flip and a taskbar flash, and the host only needs
+                        // input inside the disconnect policy. The gap clock is
+                        // the cadence, and 0 silences background injection
+                        // entirely.
                         // Preferred focus target: the window the session itself
                         // uses for typing when it is in front, then the input
                         // host child. Either is a session input surface; the

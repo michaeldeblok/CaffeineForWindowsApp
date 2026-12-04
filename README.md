@@ -25,9 +25,9 @@ The log records which path delivered and how many windows accepted the message.
 
 Every session window gets a posted key on every tick, minimized or not. A minimized window reports a bogus off-screen rectangle to `GetWindowRect`, so builds before 1.2.0 silently dropped minimized sessions from the list; 1.2.0 keeps them.
 
-The SendInput path reaches every non-minimized window on every tick, focused on its RDP input child. Each background window takes a keyboard focus change that lasts milliseconds and activates nothing: no window comes to the front, nothing flashes in the taskbar. `ClientBackgroundInjection=0` switches to the visible activation dance, which the idle gate keeps away from an active desktop.
+The SendInput path reaches every non-minimized window, focused on its RDP input child, once per `ClientMaxInputGapSeconds` period - the gap clock is the cadence, because a background client reacts to a key with a brief flip and a taskbar flash, and the host only needs input inside its disconnect policy. Each background window takes a keyboard focus change that lasts milliseconds and activates nothing on the ticks between. `ClientBackgroundInjection=0` switches to the visible activation dance, which the idle gate keeps away from an active desktop.
 
-`ClientMaxInputGapSeconds` (default 180) caps how long a window goes without real input when background injection is off or fails. A host with a five-minute disconnect time survives the defaults: a 180-second gap plus a 120-second tick lands the fallback dance inside 300 seconds.
+`ClientMaxInputGapSeconds` (default 180) sets that cadence, rounded up to the tick: at a 120-second tick, 180 lands one injection per window about every four minutes. `0` silences background injection entirely, leaving posted keys only - quiet, but a host that ignores posted keys will then disconnect. A host with a five-minute disconnect time survives 180 plus one tick: 240 seconds, inside a 300-second policy.
 
 A minimized window cannot take a focus change. `ClientRestoreMinimized` (default 1) restores one briefly when its gap runs out, sends the key, and minimizes it again.
 
@@ -44,8 +44,8 @@ Sessions that share one window as tabs receive input only in the active tab. `--
 Per-user, no admin, on the desktop that runs Windows App:
 
 ```powershell
-Expand-Archive .\CaffeineForWindowsApp-1.6.0.zip -DestinationPath .
-cd CaffeineForWindowsApp-1.6.0
+Expand-Archive .\CaffeineForWindowsApp-1.7.0.zip -DestinationPath .
+cd CaffeineForWindowsApp-1.7.0
 .\install.ps1
 ```
 
@@ -70,9 +70,9 @@ Remove it with `.\install.ps1 -Uninstall`. Add `-Machine` when you installed tha
 - `Mode` default `auto`. `client` forces the outside path. `session` is for the case where you can install inside a Cloud PC after all, and `auto` picks session only when the process runs in an RDP session.
 - `ClientFallbackToSendInput` default `1`. Enables the second delivery path.
 - `ClientFallbackIdleSeconds` default `60`. Local idle time required before the SendInput path may take focus. `0` takes focus on every tick.
-- `ClientMaxInputGapSeconds` default `180`. A background session window goes at most this long without real input when background injection is off or fails. `0` turns the cap off.
+- `ClientMaxInputGapSeconds` default `180`. Seconds between real-input injections into a background session window, rounded up to the tick; it is also the worst-case time a window goes without real input. `0` silences background injection entirely, leaving posted keys only.
 - `ClientRestoreMinimized` default `1`. Restore a minimized session window briefly when its gap runs out, then minimize it again.
-- `ClientBackgroundInjection` default `1`. Inject the key into the session's RDP input window without activating it, every tick. `0` uses the visible activation dance instead.
+- `ClientBackgroundInjection` default `1`. Inject the key into the session's input window without activating it, once per gap period. `0` uses the visible activation dance instead.
 - `SkipWhenActiveSeconds` default `0`. Set 60 to skip a tick while you have been typing on the local desktop.
 - `DebugLog` default `0`.
 
