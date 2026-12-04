@@ -221,10 +221,11 @@ namespace CaffeineForWindowsApp
         /// -3 when no candidate takes focus, so the caller can fall back to
         /// the activation dance.
         /// </summary>
-        public static bool SendKeyInBackground(RemoteWindow window, IntPtr preferred, IntPtr axHostChild, ushort virtualKey, out int win32Error, out bool inputSurface)
+        public static bool SendKeyInBackground(RemoteWindow window, IntPtr preferred, IntPtr axHostChild, ushort virtualKey, out int win32Error, out bool inputSurface, out bool foregroundRestored)
         {
             win32Error = 0;
             inputSurface = false;
+            foregroundRestored = false;
             IntPtr topLevel = window.TopHandle;
             uint targetPid;
             uint targetThread = NativeMethods.GetWindowThreadProcessId(topLevel, out targetPid);
@@ -306,6 +307,21 @@ namespace CaffeineForWindowsApp
                 if (previousFocus != IntPtr.Zero && previousFocus != focusWindow)
                 {
                     NativeMethods.SetFocus(previousFocus);
+                }
+
+                if (sent)
+                {
+                    // A client that just received a key holds the last input
+                    // event, so Windows lets it pull itself to the foreground -
+                    // and it does, a beat after the key lands, which reads as
+                    // the tool stealing focus. Wait out that reaction and put
+                    // the foreground back where it was.
+                    Thread.Sleep(120);
+                    if (foreground != IntPtr.Zero && NativeMethods.GetForegroundWindow() != foreground)
+                    {
+                        NativeMethods.SetForegroundWindow(foreground);
+                        foregroundRestored = true;
+                    }
                 }
 
                 inputSurface = sent && (focusWindow == preferred || focusWindow == axHostChild);

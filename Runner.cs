@@ -171,6 +171,7 @@ namespace CaffeineForWindowsApp
                 int inputWindowFed = 0;
                 int frontFed = 0;
                 int viaFocusWindow = 0;
+                int pulledBack = 0;
                 foreach (RemoteWindow target in sendTargets)
                 {
                     bool alreadyFocused = foreground == target.TopHandle;
@@ -219,13 +220,20 @@ namespace CaffeineForWindowsApp
                             : (ihChild == null ? IntPtr.Zero : ihChild.Handle);
 
                         bool inputSurface;
+                        bool foregroundRestored;
                         sent = ClientKeeper.SendKeyInBackground(
                             target,
                             preferred,
                             axChild == null ? IntPtr.Zero : axChild.Handle,
                             (ushort)cfg.KeyValue,
                             out error,
-                            out inputSurface);
+                            out inputSurface,
+                            out foregroundRestored);
+                        if (foregroundRestored)
+                        {
+                            pulledBack++;
+                        }
+
                         if (sent && inputSurface)
                         {
                             realInput = true;
@@ -284,7 +292,8 @@ namespace CaffeineForWindowsApp
                           + "]"
                         : string.Empty;
                     detail.Add("SendInput delivered to " + fed.Count + "/" + sendTargets.Count + " window(s): "
-                               + string.Join(", ", fed.ToArray()) + gapNote + pathNote);
+                               + string.Join(", ", fed.ToArray()) + gapNote + pathNote
+                               + (pulledBack > 0 ? "; foreground pulled back at " + pulledBack + " window(s)" : string.Empty));
                 }
                 else if (sendTargets.Count == 0)
                 {

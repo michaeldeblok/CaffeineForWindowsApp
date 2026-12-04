@@ -127,13 +127,15 @@ namespace CaffeineForWindowsApp
                             : (ihChild == null ? IntPtr.Zero : ihChild.Handle);
                         int focusError;
                         bool inputSurface;
+                        bool foregroundRestored;
                         bool ok = ClientKeeper.SendKeyInBackground(
                             probe,
                             preferred,
                             axChild == null ? IntPtr.Zero : axChild.Handle,
                             (ushort)cfg.KeyValue,
                             out focusError,
-                            out inputSurface);
+                            out inputSurface,
+                            out foregroundRestored);
                         sb.AppendLine(ok && inputSurface
                             ? "  [ok]   background probe: key delivered into the session's input window, no activation"
                             : (ok
@@ -141,6 +143,10 @@ namespace CaffeineForWindowsApp
                                 : (focusError == -3
                                     ? "  [warn] background probe: no candidate window takes focus, the activation dance remains"
                                     : "  [warn] background probe failed, error " + focusError)));
+                        if (ok && foregroundRestored)
+                        {
+                            sb.AppendLine("  [warn] background probe: the client pulled itself to the foreground and the tool put it back");
+                        }
 
                         AppendFocusSweep(sb, windows, probe);
                     }
