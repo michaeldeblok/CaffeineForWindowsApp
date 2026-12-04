@@ -34,6 +34,9 @@ namespace CaffeineForWindowsApp
     internal static class ClientKeeper
     {
         internal const string AxHostClass = "TscShellAxHostClass";
+        internal const string InputHostClass = "IHWindowClass";
+
+        private static readonly Dictionary<long, IntPtr> LearnedInputWindows = new Dictionary<long, IntPtr>();
 
         private static readonly HashSet<string> ClientProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -203,22 +206,25 @@ namespace CaffeineForWindowsApp
 
         /// <summary>
         /// Background injection: attaches the input queues of this thread, the
-        /// foreground thread and the session's thread, then moves keyboard focus
-        /// onto the session's RDP input window without activating it and sends
-        /// the key. The client forwards the key exactly as it forwards a typed
-        /// one, and no window comes to the front, flashes in the taskbar, or
-        /// gets restored afterwards.
-        /// The RDP ActiveX host child is the input surface that translates
-        /// keyboard input into session input. The thread's remembered focus
-        /// window can sit in the client's XAML shell instead, which eats the
-        /// key, so the ax host goes first and viaAxHost reports whether the key
-        /// landed there. Returns false with win32Error -3 when focus will not
-        /// move, so the caller can fall back to the activation dance.
+        /// foreground thread and every candidate's thread, then moves keyboard
+        /// focus onto the session's input window without activating it and
+        /// sends the key. No window comes to the front, flashes in the taskbar,
+        /// or gets restored afterwards.
+        /// Candidates go best-first: the window learned while the session was
+        /// in front (where the dance's own keys land), the input host child,
+        /// the ActiveX host child, the remembered focus window, the top-level.
+        /// The ActiveX container is not focusable on some builds and the
+        /// remembered focus window can sit in the XAML shell, so the first
+        /// candidate that takes the focus gets the key. inputSurface reports
+        /// whether that candidate is a session input window, which is the only
+        /// delivery that counts as real input. Returns false with win32Error
+        /// -3 when no candidate takes focus, so the caller can fall back to
+        /// the activation dance.
         /// </summary>
-        public static bool SendKeyInBackground(RemoteWindow window, IntPtr axHostChild, ushort virtualKey, out int win32Error, out bool viaAxHost)
+        public static bool SendKeyInBackground(RemoteWindow window, IntPtr preferred, IntPtr axHostChild, ushort virtualKey, out int win32Error, out bool inputSurface)
         {
             win32Error = 0;
-            viaAxHost = false;
+            inputSurface = false;
             IntPtr topLevel = window.TopHandle;
             uint targetPid;
             uint targetThread = NativeMethods.GetWindowThreadProcessId(topLevel, out targetPid);
@@ -229,29 +235,38 @@ namespace CaffeineForWindowsApp
                 ? 0
                 : NativeMethods.GetWindowThreadProcessId(foreground, out foregroundPid);
 
-            IntPtr focusWindow = axHostChild;
-            if (focusWindow == IntPtr.Zero)
+            var candidates = new List<IntPtr>();
+            AddCandidate(candidates, preferred);
+            AddCandidate(candidates, axHostChild);
+            IntPtr remembered = IntPtr.Zero;
+            try
             {
                 var info = new NativeMethods.GUITHREADINFO();
                 info.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(NativeMethods.GUITHREADINFO));
-                if (NativeMethods.GetGUIThreadInfo(targetThread, ref info) && info.hwndFocus != IntPtr.Zero)
+                if (NativeMethods.GetGUIThreadInfo(targetThread, ref info))
                 {
-                    focusWindow = info.hwndFocus;
-                }
-                else
-                {
-                    focusWindow = topLevel;
+                    remembered = info.hwndFocus;
                 }
             }
+            catch (Exception)
+            {
+            }
 
-            // The focus window can live on its own thread: the Windows App hosts the
-            // RDP control on a thread separate from its XAML shell, and SetFocus
-            // only reaches a window whose thread's queue is attached to the caller.
-            // Attach to every thread involved instead of the top-level's alone.
-            uint focusPid;
-            uint focusThread = NativeMethods.GetWindowThreadProcessId(focusWindow, out focusPid);
+            AddCandidate(candidates, remembered);
+            AddCandidate(candidates, topLevel);
+
+            // SetFocus only reaches a window whose thread's queue is attached
+            // to the caller, and a window tree can span several threads, so
+            // attach to every thread involved.
             var attached = new List<uint>();
-            foreach (uint thread in new[] { foregroundThread, targetThread, focusThread })
+            var threads = new List<uint> { foregroundThread, targetThread };
+            foreach (IntPtr candidate in candidates)
+            {
+                uint pid;
+                threads.Add(NativeMethods.GetWindowThreadProcessId(candidate, out pid));
+            }
+
+            foreach (uint thread in threads)
             {
                 if (thread != 0
                     && thread != currentThread
@@ -265,12 +280,21 @@ namespace CaffeineForWindowsApp
             try
             {
                 IntPtr previousFocus = NativeMethods.GetFocus();
-                NativeMethods.SetFocus(focusWindow);
-                bool focused = NativeMethods.GetFocus() == focusWindow;
-                if (!focused)
+                IntPtr focusWindow = IntPtr.Zero;
+                foreach (IntPtr candidate in candidates)
+                {
+                    NativeMethods.SetFocus(candidate);
+                    if (NativeMethods.GetFocus() == candidate)
+                    {
+                        focusWindow = candidate;
+                        break;
+                    }
+                }
+
+                if (focusWindow == IntPtr.Zero)
                 {
                     win32Error = -3;
-                    if (previousFocus != IntPtr.Zero && previousFocus != focusWindow)
+                    if (previousFocus != IntPtr.Zero)
                     {
                         NativeMethods.SetFocus(previousFocus);
                     }
@@ -284,7 +308,7 @@ namespace CaffeineForWindowsApp
                     NativeMethods.SetFocus(previousFocus);
                 }
 
-                viaAxHost = sent && axHostChild != IntPtr.Zero && focusWindow == axHostChild;
+                inputSurface = sent && (focusWindow == preferred || focusWindow == axHostChild);
                 return sent;
             }
             finally
@@ -293,6 +317,133 @@ namespace CaffeineForWindowsApp
                 {
                     NativeMethods.AttachThreadInput(currentThread, thread, false);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Reports whether a window takes keyboard focus while its session sits
+        /// in the background, restoring the previous focus afterwards. Diagnostic
+        /// only: no key is sent.
+        /// </summary>
+        public static bool TryFocusWindow(IntPtr hWnd)
+        {
+            try
+            {
+                uint pid;
+                uint targetThread = NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
+                uint currentThread = NativeMethods.GetCurrentThreadId();
+                IntPtr foreground = NativeMethods.GetForegroundWindow();
+                uint foregroundPid;
+                uint foregroundThread = foreground == IntPtr.Zero
+                    ? 0
+                    : NativeMethods.GetWindowThreadProcessId(foreground, out foregroundPid);
+
+                var attached = new List<uint>();
+                foreach (uint thread in new[] { foregroundThread, targetThread })
+                {
+                    if (thread != 0
+                        && thread != currentThread
+                        && !attached.Contains(thread)
+                        && NativeMethods.AttachThreadInput(currentThread, thread, true))
+                    {
+                        attached.Add(thread);
+                    }
+                }
+
+                try
+                {
+                    IntPtr previousFocus = NativeMethods.GetFocus();
+                    NativeMethods.SetFocus(hWnd);
+                    bool focused = NativeMethods.GetFocus() == hWnd;
+                    if (previousFocus != IntPtr.Zero && previousFocus != hWnd)
+                    {
+                        NativeMethods.SetFocus(previousFocus);
+                    }
+
+                    return focused;
+                }
+                finally
+                {
+                    foreach (uint thread in attached)
+                    {
+                        NativeMethods.AttachThreadInput(currentThread, thread, false);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static void AddCandidate(List<IntPtr> candidates, IntPtr handle)
+        {
+            if (handle != IntPtr.Zero && !candidates.Contains(handle))
+            {
+                candidates.Add(handle);
+            }
+        }
+
+        /// <summary>
+        /// Remembers which window of a session holds keyboard focus. That window
+        /// is where a key lands when the session is in front, so background
+        /// injection targets it later: the session cannot tell the difference
+        /// between our key and a typed one arriving on the same window.
+        /// Call it right after the session was in front or was fed through the
+        /// activation dance, while its focus is where the app itself put it.
+        /// </summary>
+        public static void LearnInputWindow(IntPtr topLevel)
+        {
+            try
+            {
+                uint pid;
+                uint thread = NativeMethods.GetWindowThreadProcessId(topLevel, out pid);
+                if (thread == 0)
+                {
+                    return;
+                }
+
+                var info = new NativeMethods.GUITHREADINFO();
+                info.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(NativeMethods.GUITHREADINFO));
+                if (NativeMethods.GetGUIThreadInfo(thread, ref info) && info.hwndFocus != IntPtr.Zero)
+                {
+                    LearnedInputWindows[topLevel.ToInt64()] = info.hwndFocus;
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        public static IntPtr GetLearnedInputWindow(IntPtr topLevel)
+        {
+            IntPtr learned;
+            return LearnedInputWindows.TryGetValue(topLevel.ToInt64(), out learned) ? learned : IntPtr.Zero;
+        }
+
+        public static void PruneLearnedWindows(List<RemoteWindow> windows)
+        {
+            var live = new HashSet<long>();
+            foreach (RemoteWindow window in windows)
+            {
+                if (window.IsTopLevel)
+                {
+                    live.Add(window.TopHandle.ToInt64());
+                }
+            }
+
+            var dead = new List<long>();
+            foreach (KeyValuePair<long, IntPtr> entry in LearnedInputWindows)
+            {
+                if (!live.Contains(entry.Key))
+                {
+                    dead.Add(entry.Key);
+                }
+            }
+
+            foreach (long handle in dead)
+            {
+                LearnedInputWindows.Remove(handle);
             }
         }
 

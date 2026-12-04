@@ -168,7 +168,7 @@ namespace CaffeineForWindowsApp
                 var fed = new List<string>();
                 int gapFed = 0;
                 int danced = 0;
-                int axFed = 0;
+                int inputWindowFed = 0;
                 int frontFed = 0;
                 int viaFocusWindow = 0;
                 foreach (RemoteWindow target in sendTargets)
@@ -199,21 +199,37 @@ namespace CaffeineForWindowsApp
                             sent = true;
                             realInput = true;
                             frontFed++;
+                            ClientKeeper.LearnInputWindow(target.TopHandle);
                         }
                     }
                     else if (cfg.ClientBackgroundInjection)
                     {
-                        bool viaAxHost;
+                        // Preferred focus target: the window the session itself
+                        // uses for typing when it is in front, then the input
+                        // host child. Either is a session input surface; the
+                        // ActiveX container is a further fallback, and the
+                        // remembered focus window can sit in the XAML shell.
+                        IntPtr learned = ClientKeeper.GetLearnedInputWindow(target.TopHandle);
+                        RemoteWindow ihChild = windows.Find(delegate(RemoteWindow w)
+                        {
+                            return w.TopHandle == target.TopHandle && w.ClassName == ClientKeeper.InputHostClass;
+                        });
+                        IntPtr preferred = learned != IntPtr.Zero
+                            ? learned
+                            : (ihChild == null ? IntPtr.Zero : ihChild.Handle);
+
+                        bool inputSurface;
                         sent = ClientKeeper.SendKeyInBackground(
                             target,
+                            preferred,
                             axChild == null ? IntPtr.Zero : axChild.Handle,
                             (ushort)cfg.KeyValue,
                             out error,
-                            out viaAxHost);
-                        if (sent && viaAxHost)
+                            out inputSurface);
+                        if (sent && inputSurface)
                         {
                             realInput = true;
-                            axFed++;
+                            inputWindowFed++;
                         }
                         else if (sent)
                         {
@@ -228,6 +244,10 @@ namespace CaffeineForWindowsApp
                         {
                             realInput = true;
                             danced++;
+                            // The activation just put the session's own input
+                            // window in focus: remember it so the next tick
+                            // can background-inject there without a dance.
+                            ClientKeeper.LearnInputWindow(target.TopHandle);
                         }
                     }
 
@@ -256,9 +276,9 @@ namespace CaffeineForWindowsApp
                 if (fed.Count > 0)
                 {
                     string gapNote = gapFed > 0 ? " (" + gapFed + " gap-fed)" : string.Empty;
-                    string pathNote = frontFed > 0 || axFed > 0 || viaFocusWindow > 0 || danced > 0
+                    string pathNote = frontFed > 0 || inputWindowFed > 0 || viaFocusWindow > 0 || danced > 0
                         ? " [" + frontFed + " front"
-                          + (axFed > 0 ? ", " + axFed + " ax-host" : string.Empty)
+                          + (inputWindowFed > 0 ? ", " + inputWindowFed + " input-window" : string.Empty)
                           + (viaFocusWindow > 0 ? ", " + viaFocusWindow + " focus-window" : string.Empty)
                           + (danced > 0 ? ", " + danced + " dance" : string.Empty)
                           + "]"
@@ -296,6 +316,7 @@ namespace CaffeineForWindowsApp
                             sentInput = true;
                             MarkFed(target.TopHandle.ToInt64(), now);
                             restored.Add("\"" + ShortTitle(target.Title) + "\"");
+                            ClientKeeper.LearnInputWindow(target.TopHandle);
                         }
                         else
                         {
@@ -313,6 +334,7 @@ namespace CaffeineForWindowsApp
             }
 
             PruneFed(windows);
+            ClientKeeper.PruneLearnedWindows(windows);
 
             if (posted == 0 && !sentInput)
             {

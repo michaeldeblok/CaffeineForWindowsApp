@@ -117,21 +117,32 @@ namespace CaffeineForWindowsApp
                         {
                             return w.TopHandle == probe.TopHandle && w.ClassName == ClientKeeper.AxHostClass;
                         });
+                        RemoteWindow ihChild = windows.Find(delegate(RemoteWindow w)
+                        {
+                            return w.TopHandle == probe.TopHandle && w.ClassName == ClientKeeper.InputHostClass;
+                        });
+                        IntPtr learned = ClientKeeper.GetLearnedInputWindow(probe.TopHandle);
+                        IntPtr preferred = learned != IntPtr.Zero
+                            ? learned
+                            : (ihChild == null ? IntPtr.Zero : ihChild.Handle);
                         int focusError;
-                        bool viaAxHost;
+                        bool inputSurface;
                         bool ok = ClientKeeper.SendKeyInBackground(
                             probe,
+                            preferred,
                             axChild == null ? IntPtr.Zero : axChild.Handle,
                             (ushort)cfg.KeyValue,
                             out focusError,
-                            out viaAxHost);
-                        sb.AppendLine(ok && viaAxHost
-                            ? "  [ok]   background probe: key delivered into the RDP input window, no activation"
+                            out inputSurface);
+                        sb.AppendLine(ok && inputSurface
+                            ? "  [ok]   background probe: key delivered into the session's input window, no activation"
                             : (ok
-                                ? "  [warn] background probe: key delivered to the focus window, no RDP input child found"
+                                ? "  [warn] background probe: key delivered to the remembered focus window, not a session input window"
                                 : (focusError == -3
-                                    ? "  [warn] background probe: focus would not move, the activation dance remains"
+                                    ? "  [warn] background probe: no candidate window takes focus, the activation dance remains"
                                     : "  [warn] background probe failed, error " + focusError)));
+
+                        AppendFocusSweep(sb, windows, probe);
                     }
                     else
                     {
@@ -201,6 +212,36 @@ namespace CaffeineForWindowsApp
 
             Console.WriteLine(sb.ToString());
             return 0;
+        }
+
+        /// <summary>
+        /// Reports which windows of a session accept keyboard focus while the
+        /// session sits in the background. The one that does is where a key
+        /// has to land for the session to count it, so this line names the
+        /// target when the automatic choice goes wrong.
+        /// </summary>
+        private static void AppendFocusSweep(StringBuilder sb, List<RemoteWindow> windows, RemoteWindow session)
+        {
+            string[] classes = { ClientKeeper.InputHostClass, ClientKeeper.AxHostClass, "UIMainClass" };
+            var parts = new List<string>();
+            parts.Add(ClientKeeper.TryFocusWindow(session.TopHandle) ? "top ok" : "top refused");
+            foreach (string className in classes)
+            {
+                RemoteWindow child = windows.Find(delegate(RemoteWindow w)
+                {
+                    return w.TopHandle == session.TopHandle && w.ClassName == className;
+                });
+                if (child == null)
+                {
+                    continue;
+                }
+
+                parts.Add(ClientKeeper.TryFocusWindow(child.Handle)
+                    ? className + " ok"
+                    : className + " refused");
+            }
+
+            sb.AppendLine("  [info] focus sweep \"" + session.Title + "\": " + string.Join(", ", parts.ToArray()));
         }
 
         private static void AppendWindowSummary(StringBuilder sb, List<RemoteWindow> windows)

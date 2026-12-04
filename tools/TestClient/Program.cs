@@ -117,7 +117,7 @@ namespace TestClient
             return DefWindowProc(hWnd, msg, wParam, lParam);
         }
 
-        public static void Create(IntPtr parent, string logPath)
+        public static void Create(IntPtr parent, string logPath, string className, int x)
         {
             _logPath = logPath;
             _wndProc = LogKeys;
@@ -125,10 +125,10 @@ namespace TestClient
             wc.lpfnWndProc = _wndProc;
             wc.hInstance = Marshal.GetHINSTANCE(typeof(Program).Module);
             wc.hbrBackground = IntPtr.Zero;
-            wc.lpszClassName = "TscShellAxHostClass";
+            wc.lpszClassName = className;
             RegisterClass(ref wc);
-            CreateWindowEx(0, "TscShellAxHostClass", "", WS_CHILD | WS_VISIBLE,
-                10, 10, 880, 580, parent, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+            CreateWindowEx(0, className, "", WS_CHILD | WS_VISIBLE,
+                x, 10, 430, 580, parent, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
         }
     }
 
@@ -144,7 +144,11 @@ namespace TestClient
             Height = 600;
             StartPosition = FormStartPosition.CenterScreen;
             File.WriteAllText(_logPath, "ready pid=" + System.Diagnostics.Process.GetCurrentProcess().Id + "\r\n");
-            AxHostWindow.Create(Handle, logPath);
+            // The real client exposes an input host child and an ActiveX host
+            // child; the keepalive prefers the input host for focus. Carry both,
+            // with the same class names, so the harness exercises that choice.
+            AxHostWindow.Create(Handle, logPath, "IHWindowClass", 10);
+            AxHostWindow.Create(Handle, logPath, "TscShellAxHostClass", 460);
         }
 
         public void LogState(string state)

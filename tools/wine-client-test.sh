@@ -58,7 +58,7 @@ echo "=== postmessage (exit $rc) ==="
 tr -d '\r' < "$OUT" | grep -v '^$'
 echo "--- key messages received by the fake client ---"
 tr -d '\r' < "$KEYS"
-if tr -d '\r' < "$OUT" | grep -q '2/2 window(s)' && grep -q 'KEYDOWN vk=126' "$KEYS"; then
+if tr -d '\r' < "$OUT" | grep -q '3/3 window(s)' && grep -q 'KEYDOWN vk=126' "$KEYS"; then
     echo "PASS: F15 reached the client window"
 else
     echo "FAIL: no F15 at the client window"
@@ -81,11 +81,11 @@ echo "--- key messages received by client 1 ---"
 tr -d '\r' < "$KEYS_A"
 echo "--- key messages received by client 2 ---"
 tr -d '\r' < "$KEYS_B"
-if tr -d '\r' < "$OUT" | grep -q '4/4 window(s)' \
+if tr -d '\r' < "$OUT" | grep -q '6/6 window(s)' \
    && tr -d '\r' < "$OUT" | grep -q 'SendInput delivered to 2/2 window(s)' \
-   && tr -d '\r' < "$OUT" | grep -q 'ax-host' \
+   && tr -d '\r' < "$OUT" | grep -q 'input-window' \
    && grep -q 'KEYDOWN vk=126' "$KEYS_A" && grep -q 'KEYDOWN vk=126' "$KEYS_B"; then
-    echo "PASS: F15 reached both session windows in one tick through the ax-host child"
+    echo "PASS: F15 reached both session windows in one tick through the input window"
 else
     echo "FAIL: a session window missed the SendInput pass"
 fi
@@ -130,7 +130,7 @@ echo "--- minimized client (must show restored, then keys, then minimized) ---"
 tr -d '\r' < "$KEYS_B"
 if tr -d '\r' < "$OUT" | grep -q 'SendInput delivered to 1/1 window(s)' \
    && tr -d '\r' < "$OUT" | grep -q 'restored 1 minimized window' \
-   && tr -d '\r' < "$OUT" | grep -q 'ax-host' \
+   && tr -d '\r' < "$OUT" | grep -q 'input-window' \
    && grep -q 'KEYDOWN vk=126' "$KEYS_A" \
    && grep -q 'KEYDOWN vk=126' "$KEYS_B" \
    && grep -q 'state=Normal' "$KEYS_B" \
