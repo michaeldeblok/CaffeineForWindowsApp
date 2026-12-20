@@ -125,4 +125,4 @@ The project targets .NET Framework 4.8 so the exe runs without a runtime install
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT + No Claude (MITNC-1.0). See [LICENSE](LICENSE).
